@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 STATUSES = ("planned", "running", "done", "abandoned")
+OPEN = ("planned", "running")
 VERDICTS = ("confirmed", "refuted", "inconclusive")
 RUN_STATUSES = ("queued", "running", "completed", "failed", "cancelled", "timeout")
 ACTIVE_RUN = ("queued", "running")
@@ -312,12 +313,15 @@ _What the result means and the verdict against the criteria. Filled in at close.
 # ----------------------------------------------------------------------- model
 
 
+SCALAR_TOP_KEYS = tuple(k for k in TOP_KEYS if k not in ("criteria", "informed_by", "runs"))
+
+
 class Experiment:
-    def __init__(self, path, fm, body):
-        self.path, self.fm, self.body = Path(path), fm, body
+    def __init__(self, path, fm, body, repo=None):
+        self.path, self.fm, self.body, self.repo = Path(path), fm, body, repo
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, repo=None):
         path = Path(path)
         with path.open(encoding="utf-8", newline="") as f:
             text = f.read()
@@ -329,9 +333,16 @@ class Experiment:
             if not isinstance(fm["runs"], dict) or not all(
                     isinstance(r, dict) for r in fm["runs"].values()):
                 raise FormatError("runs must be a map of maps")
+            for key in SCALAR_TOP_KEYS:
+                if isinstance(fm.get(key), (list, dict)):
+                    raise FormatError(f"{key} must be a single value")
+            for name, run in fm["runs"].items():
+                for key in RUN_KEYS:
+                    if isinstance(run[key], (list, dict)):
+                        raise FormatError(f"runs.{name}.{key} must be a single value")
         except FormatError as e:
             raise FormatError(f"{path.name}: {e}") from None
-        return cls(path, fm, body)
+        return cls(path, fm, body, repo)
 
     def save(self):
         text = "---\n" + dump_front_matter(self.fm) + "\n---\n" + self.body
@@ -345,6 +356,14 @@ class Experiment:
     @property
     def status(self):
         return self.fm.get("status")
+
+    @property
+    def is_open(self):
+        return self.status in OPEN
+
+    @property
+    def ref(self):
+        return f"{self.repo}:{self.id}" if self.repo else self.id
 
     @property
     def runs(self):
@@ -362,12 +381,12 @@ def load_experiment(root, exp_id):
     return Experiment.load(path)
 
 
-def load_all(root):
+def load_all(root, repo=None):
     """Return (experiments, errors); errors are '<file>: <message>' strings."""
     exps, errors = [], []
     for path in iter_files(root):
         try:
-            exps.append(Experiment.load(path))
+            exps.append(Experiment.load(path, repo))
         except FormatError as e:
             errors.append(str(e))
     return exps, errors
@@ -382,13 +401,22 @@ def load_all_warn(root):
 
 def find_root(arg):
     if arg:
-        return Path(arg)
+        return Path(arg).resolve()
     try:
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                              text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         raise LabbookError("not inside a git repository; pass --root") from None
     return Path(top) / "docs" / "experiments"
+
+
+def project_dir(root):
+    return root.parent.parent
+
+
+def opt(value):
+    """Normalise a CLI-supplied value: empty string means unset."""
+    return value or None
 
 
 def check_ref(root, ref):
@@ -410,7 +438,23 @@ def git_user():
 # -------------------------------------------------------------------- commands
 
 
+def _agents_text(text):
+    """Return (new AGENTS.md text, action) with the labbook block inserted or replaced."""
+    start, end = text.find(AGENTS_START), text.find(AGENTS_END)
+    if start >= 0 or end >= 0:
+        if start < 0 or end < start:
+            raise LabbookError(f"unbalanced labbook markers in AGENTS.md: expected "
+                               f"{AGENTS_START} followed by {AGENTS_END}; fix them by hand")
+        text = text[:start] + AGENTS_BLOCK.rstrip("\n") + text[end + len(AGENTS_END):]
+        return text, "updated labbook block in"
+    if text:
+        return text.rstrip("\n") + "\n\n" + AGENTS_BLOCK, "appended labbook block to"
+    return AGENTS_BLOCK, "created"
+
+
 def cmd_init(args, root, now):
+    agents = project_dir(root) / "AGENTS.md"
+    agents_text, action = _agents_text(agents.read_text(encoding="utf-8") if agents.exists() else "")
     root.mkdir(parents=True, exist_ok=True)
     readme, ignore = root / "README.md", root / ".gitignore"
     if not readme.exists():
@@ -425,25 +469,16 @@ def cmd_init(args, root, now):
             sep = "" if not text or text.endswith("\n") else "\n"
             ignore.write_text(text + sep + "INDEX.md\n", encoding="utf-8")
             print(f"added INDEX.md to {ignore}")
-    agents = root.parent.parent / "AGENTS.md"
-    text = agents.read_text(encoding="utf-8") if agents.exists() else ""
-    start = text.find(AGENTS_START)
-    end = text.find(AGENTS_END, start)
-    if start >= 0 and end >= 0:
-        text = text[:start] + AGENTS_BLOCK.rstrip("\n") + text[end + len(AGENTS_END):]
-        action = "updated labbook block in"
-    elif text:
-        text = text.rstrip("\n") + "\n\n" + AGENTS_BLOCK
-        action = "appended labbook block to"
-    else:
-        text, action = AGENTS_BLOCK, "created"
-    agents.write_text(text, encoding="utf-8")
+    agents.write_text(agents_text, encoding="utf-8")
     print(f"{action} {agents}")
 
 
 def cmd_new(args, root, now):
     if not SLUG_RE.fullmatch(args.slug):
         raise LabbookError(f"bad slug {args.slug!r}: use lowercase letters, digits and dashes")
+    for key in ("title", "hypothesis", "confirm", "refute"):
+        if not opt(getattr(args, key)):
+            raise LabbookError(f"--{key} cannot be empty")
     for ref in args.informed_by:
         check_ref(root, ref)
     base = exp_id = f"{now:%Y-%m-%d}-{args.slug}"
@@ -452,7 +487,7 @@ def cmd_new(args, root, now):
         exp_id, n = f"{base}-{n}", n + 1
     fm = dict.fromkeys(TOP_KEYS)
     fm.update(id=exp_id, title=args.title, status="planned", created=f"{now:%Y-%m-%d}",
-              author=args.author or git_user(), decision=args.decision,
+              author=opt(args.author) or git_user(), decision=opt(args.decision),
               hypothesis=args.hypothesis,
               criteria={"confirm": args.confirm, "refute": args.refute},
               informed_by=list(args.informed_by), runs={})
@@ -471,14 +506,15 @@ def cmd_run_add(args, root, now):
     if not RUN_NAME_RE.fullmatch(args.name):
         raise LabbookError(f"bad run name {args.name!r}: use letters, digits, '_', '.', '-'")
     _check_run_status(args.status)
-    if e.status in ("done", "abandoned"):
-        raise LabbookError(f"{e.id} is {e.status}; reopen it before adding runs")
+    if not e.is_open:
+        raise LabbookError(f"{e.id} is {e.status or 'missing a status'}; "
+                           f"set status to {' or '.join(OPEN)} before adding runs")
     if args.name in e.runs:
         raise LabbookError(f"{e.id} already has a run named {args.name}")
     stamp = now.strftime(TIME_FMT)
-    e.runs[args.name] = {"host": args.host, "slurm": args.slurm, "where": args.where,
-                         "status": args.status, "submitted": stamp, "checked": stamp,
-                         "note": args.note}
+    e.runs[args.name] = {"host": opt(args.host), "slurm": opt(args.slurm),
+                         "where": opt(args.where), "status": args.status,
+                         "submitted": stamp, "checked": stamp, "note": opt(args.note)}
     if e.status == "planned":
         e.fm["status"] = "running"
     e.save()
@@ -494,7 +530,7 @@ def cmd_run_set(args, root, now):
     run["checked"] = now.strftime(TIME_FMT)
     for key in ("host", "slurm", "where", "note"):
         if getattr(args, key) is not None:
-            run[key] = getattr(args, key)
+            run[key] = opt(getattr(args, key))
     e.save()
 
 
@@ -527,9 +563,11 @@ def cmd_set(args, root, now):
             raise LabbookError(f"expected key=value, got {pair!r}")
         if key not in SETTABLE:
             raise LabbookError(f"cannot set {key!r}; settable keys: {', '.join(SETTABLE)}")
-        value = value or None
+        value = opt(value)
         _check_value(root, key, value)
         fm[key] = value
+    if fm.get("status") is None:
+        raise LabbookError(f"{e.id} has no status; include status=<{'|'.join(STATUSES)}>")
     if fm["status"] == "done":
         missing = [k for k in ("verdict", "closed", "headline") if fm.get(k) is None]
         if missing:
@@ -541,7 +579,7 @@ def cmd_set(args, root, now):
 def cmd_jobs(args, root, now):
     hosts = {}
     for e in load_all_warn(root):
-        if e.status not in ("planned", "running"):
+        if not e.is_open:
             continue
         for run in e.runs.values():
             if run["status"] in ACTIVE_RUN and run["host"] and run["slurm"]:
@@ -560,6 +598,7 @@ def parse_sacct(lines):
         job, _, state = (x.strip() for x in line.partition("|"))
         if "." in job:  # job steps (123.batch) repeat their job's state
             continue
+        # keep the first field only, drop "by <uid>" and the "+" truncation marker
         state = state.split("|")[0].split(" ")[0].rstrip("+")
         if state not in SLURM_STATES:
             print(f"warning: unknown SLURM state {state!r} for job {job}", file=sys.stderr)
@@ -580,12 +619,12 @@ def cmd_sacct(args, root, now):
     states = parse_sacct(sys.stdin)
     checked = changed = 0
     for e in load_all_warn(root):
-        if e.status in ("done", "abandoned"):
+        if not e.is_open:
             continue
         touched = False
         for name, run in e.runs.items():
             if (run["status"] not in ACTIVE_RUN or run["slurm"] not in states
-                    or (args.host and run["host"] != args.host)):
+                    or run["host"] != args.host):
                 continue
             touched, checked = True, checked + 1
             run["checked"] = now.strftime(TIME_FMT)
@@ -626,7 +665,7 @@ def build_parser():
         p.add_argument("id")
         p.add_argument("name")
         p.add_argument("--host")
-        p.add_argument("--slurm", help="SLURM job id")
+        p.add_argument("--slurm", help="SLURM job id (for array jobs, the parent id)")
         p.add_argument("--where", help="output directory")
         p.add_argument("--note")
         if name == "add":
@@ -645,7 +684,8 @@ def build_parser():
 
     p = sub.add_parser("sacct", parents=[common],
                        help="update runs from `sacct -n -P -o JobID,State` on stdin")
-    p.add_argument("--host", help="only update runs on this host")
+    p.add_argument("--host", required=True,
+                   help="cluster the sacct output came from (SLURM ids are per cluster)")
     p.set_defaults(func=cmd_sacct)
     return parser
 

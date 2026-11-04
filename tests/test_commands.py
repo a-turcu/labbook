@@ -1,4 +1,8 @@
-from tests.helpers import LabbookCase, exp
+import os
+import subprocess
+from unittest import mock
+
+from tests.helpers import NOW, LabbookCase, exp
 
 
 class InitTest(LabbookCase):
@@ -34,6 +38,16 @@ class InitTest(LabbookCase):
         (self.project / "AGENTS.md").write_text("# Rules\nkeep me\n")
         self.cli("init")
         self.assertTrue(self.agents().startswith("# Rules\nkeep me\n\n<!-- labbook:start -->"))
+
+    def test_unbalanced_markers(self):
+        for text in ("# Rules\nmine\n<!-- labbook:start -->\nuser text\n",
+                     "mine\n<!-- labbook:end -->\nuser text\n<!-- labbook:start -->\nmore\n"):
+            with self.subTest(text=text):
+                (self.project / "AGENTS.md").write_text(text)
+                code, _, err = self.cli("init")
+                self.assertEqual(code, 1)
+                self.assertIn("markers", err)
+                self.assertEqual(self.agents(), text)
 
     def test_keeps_existing_files(self):
         self.root.mkdir(parents=True)
@@ -104,6 +118,19 @@ class NewTest(LabbookCase):
         self.assertEqual(e.fm["informed_by"],
                          ["2026-11-04-first", "other:2026-01-01-x", "repo2:2026-02-02-y"])
 
+    def test_empty_values(self):
+        for i, flag in enumerate(("--title", "--hypothesis", "--confirm", "--refute")):
+            with self.subTest(flag=flag):
+                args = list(NEW)
+                args[args.index(flag) + 1] = ""
+                code, _, err = self.cli("new", f"e{i}", *args)
+                self.assertEqual(code, 1)
+                self.assertIn(flag.lstrip("-"), err)
+                self.assertFalse((self.root / f"2026-11-04-e{i}.md").exists())
+        code, _, err = self.cli("new", "d", *NEW, "--decision", "")
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(exp.load_experiment(self.root, "2026-11-04-d").fm["decision"])
+
     def test_decision(self):
         self.cli("new", "d", *NEW, "--decision", "team agreed: go")
         e = exp.load_experiment(self.root, "2026-11-04-d")
@@ -169,6 +196,20 @@ class RunTest(ExperimentCase):
             e.save()
             self.fails("run", "add", ID, "r9", contains=status)
 
+    def test_add_requires_open(self):
+        e = self.load()
+        del e.fm["status"]
+        e.save()
+        self.fails("run", "add", ID, "r1", contains=ID)
+
+    def test_empty_values(self):
+        self.ok("run", "add", ID, "r1", "--host", "", "--note", "")
+        r = self.load().runs["r1"]
+        self.assertEqual((r["host"], r["note"]), (None, None))
+        self.ok("run", "set", ID, "r1", "--status", "running", "--note", "x")
+        self.ok("run", "set", ID, "r1", "--status", "running", "--note", "")
+        self.assertIsNone(self.load().runs["r1"]["note"])
+
     def test_set(self):
         self.ok("run", "add", ID, "r1", "--host", "snellius", "--slurm", "123")
         self.ok("run", "set", ID, "r1", "--status", "completed", "--note", "ok",
@@ -206,6 +247,14 @@ class SetTest(ExperimentCase):
         self.fails("set", ID, "verdict", contains="=")
         self.fails("set", ID, "supersedes=2026-01-01-nope", contains="2026-01-01-nope")
         self.fails("set", ID, "supersedes=not a ref", contains="not a ref")
+
+    def test_missing_status(self):
+        e = self.load()
+        del e.fm["status"]
+        e.save()
+        self.fails("set", ID, "title=new", contains="status")
+        self.ok("set", ID, "status=planned")
+        self.assertEqual(self.load().status, "planned")
 
     def test_supersedes(self):
         self.cli("new", "old", *NEW)
@@ -273,13 +322,52 @@ class JobsTest(ExperimentCase):
         e = self.load()
         e.runs["r2"]["checked"] = "2026-11-01T00:00"
         e.save()
-        self.ok("sacct", stdin="124|RUNNING\n")
+        self.ok("sacct", "--host", "snellius", stdin="124|RUNNING\n")
         self.assertEqual(self.load().runs["r2"]["checked"], "2026-11-04T09:30")
 
-    def test_sacct_without_host_matches_all(self):
-        out, _ = self.ok("sacct", stdin="555|PENDING\n125|TIMEOUT\n")
-        self.assertIn("2026-11-04-y r2: running -> timeout\n", out)
-        self.assertTrue(out.endswith("2 runs checked, 1 changed\n"))
+    def test_sacct_requires_host(self):
+        code, _, _ = self.cli("sacct", stdin="125|TIMEOUT\n")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.load("2026-11-04-y").runs["r2"]["status"], "running")
+
+    def test_non_scalar_values_skipped(self):
+        path = self.root / f"{ID}.md"
+        good = path.read_text()
+        bad_texts = [good.replace("slurm: 123", "slurm: [1, 2]", 1),
+                     good.replace("status: running", "status: [running]", 1)]
+        for bad in bad_texts:
+            with self.subTest(bad=bad):
+                self.assertNotEqual(bad, good)
+                path.write_text(bad)
+                with self.assertRaises(exp.FormatError):
+                    exp.Experiment.load(path)
+                code, out, err = self.cli("jobs")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(out, "lumi 555\nsnellius 125\n")
+                self.assertIn(f"{ID}.md", err)
+                code, out, err = self.cli("sacct", "--host", "snellius", stdin="123|COMPLETED\n")
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"{ID}.md", err)
+                self.assertEqual(path.read_text(), bad)
+                code, _, err = self.cli("set", ID, "title=x")
+                self.assertEqual(code, 1)
+                self.assertIn("error:", err)
+
+    def test_body_preserved(self):
+        path = self.root / f"{ID}.md"
+        text = path.read_text()
+        body = text[text.index("\n---\n", 4) + 5:]
+        custom = "\n## Why\n\nuser  text\t with tabs\r\n---\nkey: value\n\n\n"
+        path.write_text(text[:-len(body)] + custom)
+        y = self.root / "2026-11-04-y.md"
+        y_bytes, y_mtime = y.read_bytes(), y.stat().st_mtime_ns
+        self.ok("run", "add", ID, "r9")
+        self.ok("set", ID, "headline=h")
+        self.ok("sacct", "--host", "snellius", stdin="123|COMPLETED\n")
+        self.assertEqual(self.load().runs["r1"]["status"], "completed")
+        self.assertTrue(path.read_bytes().endswith(b"\n---\n" + custom.encode()))
+        self.assertEqual(y.read_bytes(), y_bytes)
+        self.assertEqual(y.stat().st_mtime_ns, y_mtime)
 
     def test_state_mapping(self):
         cases = {"PENDING": "queued", "REQUEUED": "queued", "RUNNING": "running",
@@ -302,3 +390,64 @@ class JobsTest(ExperimentCase):
         self.assertEqual(agg(["8_1|COMPLETED", "8_2|TIMEOUT", "8_3|FAILED"]),
                          {"8": "timeout"})
         self.assertEqual(agg(["123_4|FAILED"]), {"123": "failed"})
+
+
+class ModelTest(ExperimentCase):
+    def test_ref(self):
+        self.assertIsNone(self.load().repo)
+        self.assertEqual(self.load().ref, ID)
+        e = exp.Experiment.load(self.root / f"{ID}.md", repo="other")
+        self.assertEqual(e.ref, f"other:{ID}")
+        exps, _ = exp.load_all(self.root, repo="r2")
+        self.assertEqual([x.ref for x in exps], [f"r2:{ID}"])
+
+    def test_is_open(self):
+        e = self.load()
+        for status, expected in (("planned", True), ("running", True), ("done", False),
+                                 ("abandoned", False), (None, False)):
+            e.fm["status"] = status
+            self.assertEqual(e.is_open, expected)
+
+
+class RootTest(LabbookCase):
+    def chdir(self, path):
+        old = os.getcwd()
+        os.chdir(path)
+        self.addCleanup(os.chdir, old)
+
+    def test_relative_root(self):
+        self.chdir(self.project)
+        self.root = exp.Path("docs") / "experiments"
+        code, _, err = self.cli("init")
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.project / "AGENTS.md").exists())
+        (self.project / "AGENTS.md").unlink()
+        self.chdir(self.project / "docs" / "experiments")
+        self.root = exp.Path(".")
+        code, _, err = self.cli("init")
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.project / "AGENTS.md").exists())
+        self.assertFalse(exp.Path("AGENTS.md").exists())
+        code, out, err = self.cli("new", "x", *NEW)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), str((self.project / "docs" / "experiments" /
+                                           "2026-11-04-x.md").resolve()))
+
+    def test_default_root_from_git(self):
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        (self.project / "sub").mkdir()
+        self.chdir(self.project / "sub")
+        with mock.patch("sys.stdout"):
+            self.assertEqual(exp.main(["init"], now=NOW), 0)
+        self.assertTrue((self.project / "docs" / "experiments" / "README.md").exists())
+        self.assertTrue((self.project / "AGENTS.md").exists())
+        self.assertEqual(exp.find_root(None),
+                         (self.project / "docs" / "experiments").resolve())
+
+    def test_outside_git_needs_root(self):
+        self.chdir(self.project)
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.tmp)}), \
+                mock.patch("sys.stderr") as err:
+            self.assertEqual(exp.main(["jobs"], now=NOW), 1)
+        written = "".join(c.args[0] for c in err.write.call_args_list)
+        self.assertIn("pass --root", written)
