@@ -1,11 +1,11 @@
 ---
 name: labbook-close
-description: Write up and close an experiment in the project's lab notebook (docs/experiments/). Use when the user says an experiment is finished, abandoned or ready to write up, or when an implementing skill has finished and results are in.
+description: Write up and close an experiment in the lab notebook (docs/experiments/). Use when the user says an experiment is finished or abandoned, or when an implementing skill has finished and results are in.
 ---
 
 `EXP` means `python3 <this skill's directory>/scripts/exp.py`, run from inside the project's git repo.
 
-The experiment's **pre-registration** is its `hypothesis` and `criteria` front matter, fixed when it was opened. The verdict answers to the pre-registration exactly as written.
+The experiment's **pre-registration** is its `hypothesis` and `criteria` front matter, fixed when it was opened.
 
 1. **Notebook.** If `docs/experiments/` is missing, ask the user whether to create it, then run `EXP init` and commit (`labbook: init`). Done when `docs/experiments/` exists in git.
 2. **Identify.** Find the experiment (`EXP list --active`), ask the user when more than one fits, and read its file. If any run is `queued` or `running`, offer a refresh: `EXP jobs`, then for each printed line `ssh <host> sacct -X -n -P -o JobID,State -j <ids> | EXP sacct --host <host>`. Done when the id is fixed and run statuses are refreshed or the user declined.

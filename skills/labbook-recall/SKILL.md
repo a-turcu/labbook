@@ -1,6 +1,6 @@
 ---
 name: labbook-recall
-description: Query and update runs in the project's lab notebook (docs/experiments/). Use when the user asks about past, latest or running experiments or jobs; when you have just submitted a long-running job (sbatch, nohup/tmux, remote host) for an open experiment; or when you have just seen a job change state.
+description: Query experiments and record their runs in the lab notebook (docs/experiments/). Use when the user asks about past, latest or running experiments or jobs; when you have just submitted a long-running job (sbatch, nohup/tmux, remote host) for an open experiment; or when you have just seen a job change state.
 ---
 
 `EXP` means `python3 <this skill's directory>/scripts/exp.py`, run from inside the project's git repo.
@@ -17,7 +17,7 @@ Take every branch that applies, then finish with **After any update** if a file 
 ## Record a submission
 
 1. Identify the open experiment the job belongs to (`EXP list --active`); ask the user when more than one fits. Done when one id is chosen.
-2. Add one run per job: `EXP run add <id> <run> --host <host> --slurm <jobid> --where <output dir> [--status running] [--note "..."]`. Local runs omit `--host` and `--slurm`. Done when every job submitted this session has a run.
+2. Add one run per job: `EXP run add <id> <run> --host <host> --slurm <jobid> --where <output dir> [--status running] [--note "..."]`. Omit `--slurm` for jobs outside SLURM, and `--host` for jobs on this machine. Done when every job submitted this session has a run.
 
 ## Record an observed status change
 
@@ -30,4 +30,4 @@ Run this branch only when the user asks for it, since it reaches the cluster ove
 ## After any update
 
 1. If every run of a `running` experiment has finished, tell the user and suggest `labbook-close`; the experiment closes only on the user's word. Done when each such experiment is reported.
-2. Commit the changed files: `labbook: update <id>`. Done when `git status` shows `docs/experiments/` clean.
+2. Commit the changed files: `labbook: update <id> [<id> ...]`. Done when `git status` shows `docs/experiments/` clean.

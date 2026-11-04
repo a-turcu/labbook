@@ -1,6 +1,6 @@
 ---
 name: labbook-open
-description: Open a new experiment in the project's lab notebook (docs/experiments/). Use when the user wants to start, try or run a new experiment, or relays what the team decided to try next.
+description: Open a new experiment in the lab notebook (docs/experiments/). Use when the user wants to try a new experiment, or relays what the team decided to try next.
 ---
 
 `EXP` means `python3 <this skill's directory>/scripts/exp.py`, run from inside the project's git repo.
@@ -16,8 +16,8 @@ The new entry is a **pre-registration**: hypothesis and confirm/refute criteria 
    - confirm and refute criteria, each naming a metric and a threshold;
    - `informed_by`: earlier experiment ids (`<repo>:<id>` for another repo).
 
-   For each `informed_by` parent still `planned` or `running`, ask which partial evidence motivated this experiment. Done when every item has a value (`informed_by` may be empty) and each criterion can be decided from a measured number.
+   For each `informed_by` parent still `planned` or `running`, ask which partial evidence motivated this experiment. Done when every item has a value (`decision` and `informed_by` may be empty) and each criterion can be decided from a measured number.
 4. **Create.** `EXP new <slug> --title "..." --hypothesis "..." --confirm "..." --refute "..." [--decision "..."] [--informed-by <id> ...]`. Done when it prints the new file's path.
-5. **Why.** Replace the Why placeholder with the motivation, the earlier results that led here, the team decision, and any partial evidence from unclosed parents (e.g. "based on threads512 partial results at 60%, not final"). Setup, Results and Conclusion keep their placeholders for `labbook-close`. Done when `EXP check` reports no errors.
+5. **Why.** Replace the Why placeholder with the motivation, the earlier results that led here, the team decision, and any partial evidence from unclosed parents (e.g. "based on threads512 partial results at 60%, not final"). Setup, Results and Conclusion keep their placeholders for `labbook-close`. Done when Why holds the motivation, the team decision if any, and each unclosed parent's partial evidence, with no placeholder left, and `EXP check` reports no errors.
 6. **Commit.** Commit the new file on its own: `labbook: open <id>`. Recommend merging it early, since teammates' overlap checks only see merged experiments. Done when `git status` shows the file committed.
 7. **Hand back.** Give the user the id and path; designing, implementing and running the experiment belong to other skills. Done when the user has the id.
