@@ -219,6 +219,19 @@ class RunTest(ExperimentCase):
                          ("completed", "ok", "124", "/w", "snellius"))
         self.assertEqual(r["checked"], "2026-11-04T09:30")
 
+    def test_slurm_requires_host(self):
+        msg = "--host is required with --slurm"
+        self.fails("run", "add", ID, "r1", "--slurm", "123", contains=msg)
+        self.fails("run", "add", ID, "r1", "--slurm", "123", "--host", "", contains=msg)
+        self.ok("run", "add", ID, "r1", "--host", "snellius", "--slurm", "123")
+        self.fails("run", "set", ID, "r1", "--status", "running", "--host", "", contains=msg)
+        self.ok("run", "add", ID, "local")
+        self.fails("run", "set", ID, "local", "--status", "running", "--slurm", "9",
+                   contains=msg)
+        self.ok("run", "set", ID, "local", "--status", "running", "--slurm", "9",
+                "--host", "lumi")
+        self.ok("run", "set", ID, "r1", "--status", "running", "--slurm", "", "--host", "")
+
     def test_set_errors(self):
         self.ok("run", "add", ID, "r1")
         self.fails("run", "set", ID, "r2", "--status", "completed", contains="r2")
@@ -317,6 +330,11 @@ class JobsTest(ExperimentCase):
         self.assertEqual(self.load("2026-11-04-y").runs["r1"]["status"], "queued")
         self.assertEqual(self.load("2026-11-04-z").runs["r1"]["status"], "running")
         self.assertEqual(self.load("2026-11-04-y").runs["r2"]["status"], "running")
+
+    def test_sacct_malformed_line(self):
+        out, err = self.ok("sacct", "--host", "snellius", stdin="garbage\n  \n124|RUNNING\n")
+        self.assertIn("warning: malformed sacct line: 'garbage'", err)
+        self.assertEqual(out, "1 runs checked, 0 changed\n")
 
     def test_sacct_bumps_checked(self):
         e = self.load()

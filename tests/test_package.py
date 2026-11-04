@@ -1,9 +1,14 @@
+import os
 import re
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 SKILLS = REPO / "skills"
+
+
+def skill_dirs():
+    return sorted(p for p in SKILLS.iterdir() if p.is_dir())
 
 
 def front_matter(path):
@@ -15,19 +20,20 @@ def front_matter(path):
 
 class PackageTest(unittest.TestCase):
     def test_expected_skills(self):
-        names = sorted(p.name for p in SKILLS.iterdir() if p.is_dir())
+        names = [p.name for p in skill_dirs()]
         self.assertEqual(names, ["labbook-close", "labbook-open", "labbook-recall"])
 
     def test_copies_identical(self):
         src = (REPO / "src" / "exp.py").read_bytes()
-        for skill in SKILLS.iterdir():
+        for skill in skill_dirs():
             with self.subTest(skill=skill.name):
                 copy = skill / "scripts" / "exp.py"
                 self.assertTrue(copy.is_file() and copy.read_bytes() == src,
                                 f"{copy} differs from src/exp.py; run python3 scripts/sync.py")
+                self.assertTrue(os.access(copy, os.X_OK), f"{copy} is not executable")
 
     def test_skill_front_matter(self):
-        for skill in SKILLS.iterdir():
+        for skill in skill_dirs():
             with self.subTest(skill=skill.name):
                 fm = front_matter(skill / "SKILL.md")
                 self.assertEqual(fm.get("name"), skill.name)

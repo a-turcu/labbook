@@ -17,7 +17,7 @@ Take every branch that applies, then finish with **After any update** if a file 
 ## Record a submission
 
 1. Identify the open experiment the job belongs to (`EXP list --active`); ask the user when more than one fits. Done when one id is chosen.
-2. Add one run per job: `EXP run add <id> <run> --host <host> --slurm <jobid> --where <output dir> [--status running] [--note "..."]`. Omit `--slurm` for jobs outside SLURM, and `--host` for jobs on this machine. Done when every job submitted this session has a run.
+2. Add one run per job: `EXP run add <id> <run> --host <host> --slurm <jobid> --where <output dir> [--status running] [--note "..."]`. Omit `--slurm` for jobs outside SLURM. `--host` is the ssh host you would use to query the job (for SLURM jobs it is required); omit it only for non-SLURM jobs on this machine. Done when every job submitted this session has a run.
 
 ## Record an observed status change
 

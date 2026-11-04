@@ -77,6 +77,16 @@ class ListTest(ViewCase):
         self.assertIsNone(data[0]["repo"])
         self.assertEqual(data[0]["path"], str(self.root / f"{NEW_}.md"))
 
+    def test_same_date_order(self):
+        for slug in ("zeta", "alpha"):
+            self.make(f"2026-11-04-{slug}")
+        expected = ["2026-11-04-zeta", NEW_, "2026-11-04-alpha", MID, OLD]
+        self.assertEqual([d["id"] for d in json.loads(self.ok("list", "--json"))], expected)
+        self.ok("index")
+        table = (self.root / "INDEX.md").read_text().split("## All experiments")[1]
+        rows = [line.split(" | ")[1] for line in table.splitlines() if line.startswith("| 2026")]
+        self.assertEqual(rows, expected)
+
     def test_recurse(self):
         sub = self.submodule()
         self.make("2026-09-01-base", root=sub)

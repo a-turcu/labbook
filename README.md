@@ -27,7 +27,8 @@ npx skills add git@gitlab.example.com:your-user/labbook.git
 npx skills add https://gitlab.example.com/gitlab/your-user/labbook.git
 ```
 
-Each skill carries its own copy of `exp.py`, so installing any one of them works.
+The three skills are meant to be installed together; each carries its own copy
+of `exp.py`.
 
 ## First use
 
@@ -99,20 +100,20 @@ deep); `exp.py check` rejects anything else.
 
 The skills call `exp.py`; you can run it too
 (`python3 <skill dir>/scripts/exp.py <command>`, from inside the repo).
-Every command accepts `--root <dir>` (default `docs/experiments` under the git
-top level).
+Every command accepts `--root <dir>` after the command name, e.g.
+`exp.py list --root <dir>` (default `docs/experiments` under the git top level).
 
 | Command | What it does |
 |---|---|
 | `init` | create `docs/experiments/` and install or refresh the `AGENTS.md` block |
 | `new <slug> --title --hypothesis --confirm --refute [--decision] [--author] [--informed-by ID ...]` | open an experiment (`status: planned`) and print its path |
-| `run add <id> <run> [--host] [--slurm] [--where] [--status] [--note]` | record a run (default `queued`); moves `planned` to `running` |
+| `run add <id> <run> [--host] [--slurm] [--where] [--status] [--note]` | record a run (default `queued`; `--host` is required with `--slurm`); moves `planned` to `running` |
 | `run set <id> <run> --status <s> [--host] [--slurm] [--where] [--note]` | update a run and its `checked` time |
 | `set <id> key=value ...` | set top-level fields (`status`, `verdict`, `closed`, `headline`, `code`, ...) |
 | `jobs` | print `<host> <id>,<id>` for active SLURM runs |
 | `sacct --host <host>` | update runs from `sacct -X -n -P -o JobID,State` output on stdin |
 | `list [--active] [--since DATE] [--json] [--recurse]` | print experiments newest first, with runs and `led_to` |
-| `check` | validate all files |
+| `check` | validate all files; warns about stale runs and leftover body placeholders |
 | `index [--recurse]` | write `INDEX.md` (active experiments, table, graph) |
 | `graph [--recurse]` | print a Mermaid graph of `informed_by` links |
 
