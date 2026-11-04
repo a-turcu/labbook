@@ -153,6 +153,39 @@ class RoundTripTest(unittest.TestCase):
         fm = {"informed_by": ["a", "true", "x y"]}
         self.assertEqual(parse(exp.dump_front_matter(fm)), fm)
 
+    def test_non_printable_values_round_trip(self):
+        for v in ("a\u2028b", "a\u2029b", "x\x85y", "x\x7fy", "a\x0cb", "a\x1cb",
+                  "a\x00b", "nb\xa0sp", "cr\r", "\ufeffbom"):
+            with self.subTest(v=v):
+                text = exp.dump_front_matter({"title": v})
+                self.assertTrue(text.isascii(), text)
+                self.assertEqual(parse(text), {"title": v})
+
+    def test_unicode_printable_stays_raw(self):
+        self.assertEqual(exp.dump_front_matter({"title": "café: ü"}), 'title: "café: ü"')
+
+    def test_crlf_lines(self):
+        self.assertEqual(parse("a: b\r\nc: d\r\n"), {"a": "b", "c": "d"})
+
+    def test_empty_run_normalised(self):
+        fm = parse("runs:\n  r1:\n")
+        self.assertEqual(fm, {"runs": {"r1": {}}})
+        self.assertEqual(exp.dump_front_matter(fm), "runs:\n  r1:\n" + "".join(
+            f"    {k}:\n" for k in exp.RUN_KEYS).rstrip("\n"))
+
+    def test_tricky_strings_round_trip(self):
+        chars = "]{}&*!|>%@,?`[#:-'\" \n\r\t\\\x7f\x85\u2028"
+        values = ["-5%", "x-y", "a:b", "C++", "a: b", "- x", "-", "x #y", "a#b",
+                  "?", "? x", ":", "x:", "a:", "%x", "@x", "`x", "]x", ",x", "}x",
+                  "x]", "x,y", "[]", "#", "' x", '"', "\\", "TRUE", "Off", "~x",
+                  "a\tb", "   ", "\n", "x\r\ny", "a - b", "a ? b", "key: [v]"]
+        values += [c for c in chars] + [c + "x" for c in chars] + [f"x{c}y" for c in chars]
+        values += [f"x{c}" for c in chars] + [f"{c} x" for c in chars]
+        for v in values:
+            with self.subTest(v=v):
+                self.assertEqual(parse(exp.dump_front_matter({"title": v})), {"title": v})
+        self.assertEqual(exp.dump_front_matter({"title": "C++"}), "title: C++")
+
 
 class RejectTest(unittest.TestCase):
     CASES = {
@@ -178,7 +211,25 @@ class RejectTest(unittest.TestCase):
         "junk after quote": 'a: "b" c\n',
         "not a key": "just text\n",
         "no space after colon": "a:b\n",
+        "colon space in plain": "title: a: b\n",
+        "dash space": "title: - x\n",
+        "bare dash": "title: -\n",
+        "at": "title: @x\n",
+        "backtick": "title: `x\n",
+        "percent": "title: %x\n",
+        "close bracket": "title: ]x\n",
+        "comma": "title: ,x\n",
+        "close brace": "title: }x\n",
+        "question": "title: ? x\n",
+        "nested flow list": "informed_by: [a, [b]\n",
+        "comment in flow list": "informed_by: [x #y, z]\n",
+        "plain item with colon space": "informed_by: [a: b]\n",
     }
+
+    def test_plain_scalars_accepted(self):
+        for v in ("-5%", "x-y", "a:b", "C++", "a%", "x@y", "a?", "x,y"):
+            with self.subTest(v=v):
+                self.assertEqual(parse(f"title: {v}\n"), {"title": v})
 
     def test_rejects(self):
         for name, text in self.CASES.items():
@@ -187,6 +238,7 @@ class RejectTest(unittest.TestCase):
 
     def test_writer_rejects_unrepresentable(self):
         for fm in ({"informed_by": ["a,b"]}, {"informed_by": ["a]"]},
+                   {"informed_by": ["a#b"]}, {"informed_by": ["[a"]},
                    {"runs": {"r": {"x": {"y": "z"}}}}, {"title": 5}, {"bad key": "x"}):
             with self.subTest(fm=fm), self.assertRaises(exp.FormatError):
                 exp.dump_front_matter(fm)

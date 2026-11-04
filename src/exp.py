@@ -41,6 +41,7 @@ class LabbookError(Exception):
 DOC_RE = re.compile(r"---\n(.*?\n)?---(?:\n|$)", re.S)
 LINE_RE = re.compile(r"(?P<indent> *)(?P<key>[A-Za-z0-9_.-]+):(?P<rest>.*)")
 KEY_RE = re.compile(r"[A-Za-z0-9_.-]+")
+PLAIN_BAD_START = "]{}&*!|>%@,?`"
 YAML_WORDS = ("true", "false", "yes", "no", "on", "off", "null", "~")
 MAX_DEPTH = 2
 
@@ -80,9 +81,9 @@ def _parse_scalar(s):
     if s.startswith("#"):
         return None
     s = s.split(" #", 1)[0].rstrip()
-    if s and s[0] in "&*!|>{":
-        raise FormatError(f"unsupported YAML construct (anchor, alias, tag, block "
-                          f"scalar or flow map): {s}")
+    if s and (s[0] in PLAIN_BAD_START or s == "-" or s.startswith("- ") or ": " in s):
+        raise FormatError(f"unsupported plain value (quote it, or avoid anchors, "
+                          f"aliases, tags, block scalars and flow maps): {s}")
     return s or None
 
 
@@ -95,6 +96,8 @@ def _parse_value(s):
         raise FormatError(f"unterminated flow list: {s}")
     _after_quote(s[end + 1:], None)
     inner = s[1:end].strip()
+    if "#" in inner or "[" in inner:
+        raise FormatError(f"flow list items cannot contain '#' or '[': {s}")
     if not inner:
         return []
     items = [_parse_scalar(x) for x in inner.split(",")]
@@ -110,7 +113,8 @@ def parse_front_matter(text):
     root = {}
     stack = [root]   # stack[d] is the map that receives keys at depth d
     pending = None   # (map, key) of an empty value that may open a nested map
-    for line in text.splitlines():
+    for line in text.split("\n"):
+        line = line.removesuffix("\r")
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -140,13 +144,17 @@ def parse_front_matter(text):
     for key, empty in (("criteria", {}), ("runs", {}), ("informed_by", [])):
         if key in root and root[key] is None:
             root[key] = empty
+    if isinstance(root.get("runs"), dict):
+        for name, run in root["runs"].items():
+            if run is None:
+                root["runs"][name] = {}
     return root
 
 
 def _needs_quotes(s):
     return (s == "" or s != s.strip() or s[0] in "[]{}&*!|>'\"%@#,?:-`"
             or ": " in s or " #" in s or s.endswith(":") or s.lower() in YAML_WORDS
-            or any(c < " " for c in s))
+            or not s.isprintable())
 
 
 def _dump_scalar(v):
@@ -154,7 +162,9 @@ def _dump_scalar(v):
         return ""
     if not isinstance(v, str):
         raise FormatError(f"front matter values must be strings, got {v!r}")
-    return json.dumps(v, ensure_ascii=False) if _needs_quotes(v) else v
+    if not _needs_quotes(v):
+        return v
+    return json.dumps(v, ensure_ascii=not v.isprintable())
 
 
 def _key_order(path, d):
@@ -178,8 +188,9 @@ def _emit(lines, path, value):
             _emit(lines, path + (k,), value.get(k))
     elif isinstance(value, list):
         items = [_dump_scalar(x) for x in value]
-        if any(not x or "," in x or "]" in x for x in items):
-            raise FormatError(f"list items cannot be empty or contain ',' or ']': {value}")
+        if any(not x or any(c in x for c in ",[]#") for x in items):
+            raise FormatError(f"list items cannot be empty or contain ',', '[', ']' "
+                              f"or '#': {value}")
         lines.append(f"{pad}{key}: [{', '.join(items)}]")
     else:
         s = _dump_scalar(value)
