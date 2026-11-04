@@ -208,7 +208,7 @@ top level) and exit non-zero on errors.
 | `run set <id> <name> --status <s> [--note]` | Update a run's status; sets `checked` to now. |
 | `set <id> key=value ...` | Set top-level scalar fields (used by close: `status`, `verdict`, `closed`, `headline`, `code`). |
 | `index [--recurse]` | Write `INDEX.md`. `--recurse` also reads `docs/experiments/` in git submodules of the current repo. |
-| `list [--active] [--since DATE] [--json]` | Print experiments (and their runs) to stdout. `--active`: `planned`/`running` only. Agents use this instead of reading INDEX.md. |
+| `list [--active] [--since DATE] [--json]` | Print experiments (with their runs and computed `led_to`) to stdout. `--active`: `planned`/`running` only. Agents use this instead of reading INDEX.md. |
 | `check` | Validate all files (see below). |
 | `graph [--recurse]` | Print a Mermaid flowchart of `informed_by` edges. |
 
@@ -259,6 +259,10 @@ Steps:
    existing experiment, or stop.
 2. Ask the user only for what is missing: motivation, hypothesis, what result
    would confirm or refute it, the team decision if any, related experiments.
+   If any experiment in `informed_by` is still `planned` or `running`, say so
+   and ask which partial evidence motivated the new one; record it in **Why**
+   (e.g. "based on threads512 partial results at 60%, not final"). Branching
+   from unclosed experiments is allowed and is not a `check` warning.
 3. `exp.py new ...`, then write the **Why** section.
 4. Commit the file on its own (`labbook: open <id>`) and recommend merging it
    early so teammates can see it.
@@ -308,7 +312,17 @@ Steps:
    `headline`, and confirm both with the user.
 4. `exp.py set <id> status=done verdict=... closed=... headline=... code=...`
    (or `status=abandoned` with a reason in Conclusion).
-5. `exp.py check`, then commit (`labbook: close <id>`).
+5. List the experiment's children (`led_to`) that were created before this
+   close. If the final verdict contradicts what a child's **Why** assumed,
+   flag that child to the user. Do not edit children.
+6. `exp.py check`, then commit (`labbook: close <id>`).
+
+### Editing experiment files (no skill)
+
+Other changes (fixing a hypothesis typo, adding an `informed_by` link, setting
+`supersedes`, noting a restarted run, reopening a closed experiment) are plain
+markdown edits made by the agent directly. The rules live in the AGENTS.md
+block, which is always loaded.
 
 ## AGENTS.md block
 
@@ -321,6 +335,13 @@ Inserted between `<!-- labbook:start -->` and `<!-- labbook:end -->`:
 - When asked about previous or running experiments, use `labbook-recall`.
 - When an experiment's runs are finished and results are known, use
   `labbook-close`.
+- Other edits to experiment files may be made directly. Keep front matter in
+  the supported format and run `exp.py check` afterwards.
+- Never change `id` or `created`.
+- Do not change `criteria` once any run exists. If it must change, add a dated
+  note to **Why** explaining what changed and why.
+- Record runs through `labbook-recall` (`exp.py run ...`), not by hand, so
+  timestamps stay reliable.
 
 ## Concurrency
 
