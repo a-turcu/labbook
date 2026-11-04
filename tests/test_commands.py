@@ -108,3 +108,117 @@ class NewTest(LabbookCase):
         self.cli("new", "d", *NEW, "--decision", "team agreed: go")
         e = exp.load_experiment(self.root, "2026-11-04-d")
         self.assertEqual(e.fm["decision"], "team agreed: go")
+
+
+ID = "2026-11-04-x"
+
+
+class ExperimentCase(LabbookCase):
+    def setUp(self):
+        super().setUp()
+        self.cli("init")
+        self.cli("new", "x", *NEW)
+
+    def load(self, exp_id=ID):
+        return exp.load_experiment(self.root, exp_id)
+
+    def text(self, exp_id=ID):
+        return (self.root / f"{exp_id}.md").read_text()
+
+    def ok(self, *args, stdin=""):
+        code, out, err = self.cli(*args, stdin=stdin)
+        self.assertEqual(code, 0, err)
+        return out, err
+
+    def fails(self, *args, contains=""):
+        before = self.text()
+        code, _, err = self.cli(*args)
+        self.assertEqual(code, 1, err)
+        self.assertIn(contains, err)
+        self.assertEqual(self.text(), before)
+
+
+class RunTest(ExperimentCase):
+    def test_add(self):
+        self.ok("run", "add", ID, "r1", "--host", "snellius", "--slurm", "123",
+                "--where", "/scratch/x")
+        e = self.load()
+        self.assertEqual(e.status, "running")
+        self.assertEqual(e.runs["r1"], {
+            "host": "snellius", "slurm": "123", "where": "/scratch/x", "status": "queued",
+            "submitted": "2026-11-04T09:30", "checked": "2026-11-04T09:30", "note": None})
+
+    def test_add_local_with_status_and_note(self):
+        self.ok("run", "add", ID, "local.1", "--where", "out/", "--status", "running",
+                "--note", "smoke test")
+        r = self.load().runs["local.1"]
+        self.assertEqual((r["host"], r["slurm"], r["status"], r["note"]),
+                         (None, None, "running", "smoke test"))
+
+    def test_add_errors(self):
+        self.ok("run", "add", ID, "r1")
+        self.fails("run", "add", ID, "r1", contains="r1")
+        self.fails("run", "add", ID, "r2", "--status", "bogus", contains="bogus")
+        self.fails("run", "add", ID, "bad name", contains="run name")
+        code, _, err = self.cli("run", "add", "2026-01-01-nope", "r1")
+        self.assertEqual(code, 1)
+        self.assertIn("unknown experiment", err)
+        for status in ("done", "abandoned"):
+            e = self.load()
+            e.fm["status"] = status
+            e.save()
+            self.fails("run", "add", ID, "r9", contains=status)
+
+    def test_set(self):
+        self.ok("run", "add", ID, "r1", "--host", "snellius", "--slurm", "123")
+        self.ok("run", "set", ID, "r1", "--status", "completed", "--note", "ok",
+                "--slurm", "124", "--where", "/w")
+        r = self.load().runs["r1"]
+        self.assertEqual((r["status"], r["note"], r["slurm"], r["where"], r["host"]),
+                         ("completed", "ok", "124", "/w", "snellius"))
+        self.assertEqual(r["checked"], "2026-11-04T09:30")
+
+    def test_set_errors(self):
+        self.ok("run", "add", ID, "r1")
+        self.fails("run", "set", ID, "r2", "--status", "completed", contains="r2")
+        self.fails("run", "set", ID, "r1", "--status", "bogus", contains="bogus")
+        code, _, _ = self.cli("run", "set", ID, "r1")
+        self.assertNotEqual(code, 0)
+
+
+class SetTest(ExperimentCase):
+    def test_values(self):
+        self.ok("set", ID, "verdict=confirmed", "headline=x: y", "code=repo@abc")
+        e = self.load()
+        self.assertEqual((e.fm["verdict"], e.fm["headline"], e.fm["code"]),
+                         ("confirmed", "x: y", "repo@abc"))
+        self.ok("set", ID, "decision=team call")
+        self.ok("set", ID, "decision=")
+        self.assertIsNone(self.load().fm["decision"])
+
+    def test_errors(self):
+        for key in ("id", "created", "runs", "criteria"):
+            self.fails("set", ID, f"{key}=x", contains=key)
+        self.fails("set", ID, "status=bogus", contains="bogus")
+        self.fails("set", ID, "verdict=maybe", contains="maybe")
+        self.fails("set", ID, "closed=04-11-2026", contains="closed")
+        self.fails("set", ID, "closed=2026-13-01", contains="closed")
+        self.fails("set", ID, "verdict", contains="=")
+        self.fails("set", ID, "supersedes=2026-01-01-nope", contains="2026-01-01-nope")
+        self.fails("set", ID, "supersedes=not a ref", contains="not a ref")
+
+    def test_supersedes(self):
+        self.cli("new", "old", *NEW)
+        self.ok("set", ID, "supersedes=2026-11-04-old")
+        self.ok("set", ID, "supersedes=other:2026-01-01-y")
+        self.assertEqual(self.load().fm["supersedes"], "other:2026-01-01-y")
+
+    def test_done_requires_close_fields(self):
+        self.fails("set", ID, "status=done", contains="headline")
+        self.fails("set", ID, "status=done", "verdict=refuted", "closed=2026-11-04",
+                   contains="headline")
+        self.ok("set", ID, "status=done", "verdict=refuted", "closed=2026-11-04",
+                "headline=slower")
+        e = self.load()
+        self.assertEqual((e.status, e.fm["verdict"], e.fm["closed"], e.fm["headline"]),
+                         ("done", "refuted", "2026-11-04", "slower"))

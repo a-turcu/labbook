@@ -453,6 +453,83 @@ def cmd_new(args, root, now):
     print(e.path)
 
 
+def _check_run_status(status):
+    if status not in RUN_STATUSES:
+        raise LabbookError(f"invalid run status {status!r}: use one of {', '.join(RUN_STATUSES)}")
+
+
+def cmd_run_add(args, root, now):
+    e = load_experiment(root, args.id)
+    if not RUN_NAME_RE.fullmatch(args.name):
+        raise LabbookError(f"bad run name {args.name!r}: use letters, digits, '_', '.', '-'")
+    _check_run_status(args.status)
+    if e.status in ("done", "abandoned"):
+        raise LabbookError(f"{e.id} is {e.status}; reopen it before adding runs")
+    if args.name in e.runs:
+        raise LabbookError(f"{e.id} already has a run named {args.name}")
+    stamp = now.strftime(TIME_FMT)
+    e.runs[args.name] = {"host": args.host, "slurm": args.slurm, "where": args.where,
+                         "status": args.status, "submitted": stamp, "checked": stamp,
+                         "note": args.note}
+    if e.status == "planned":
+        e.fm["status"] = "running"
+    e.save()
+
+
+def cmd_run_set(args, root, now):
+    e = load_experiment(root, args.id)
+    if args.name not in e.runs:
+        raise LabbookError(f"{e.id} has no run named {args.name}")
+    _check_run_status(args.status)
+    run = e.runs[args.name]
+    run["status"] = args.status
+    run["checked"] = now.strftime(TIME_FMT)
+    for key in ("host", "slurm", "where", "note"):
+        if getattr(args, key) is not None:
+            run[key] = getattr(args, key)
+    e.save()
+
+
+def _check_value(root, key, value):
+    if value is None:
+        if key == "status":
+            raise LabbookError("status cannot be empty")
+        return
+    if key == "status" and value not in STATUSES:
+        raise LabbookError(f"invalid status {value!r}: use one of {', '.join(STATUSES)}")
+    if key == "verdict" and value not in VERDICTS:
+        raise LabbookError(f"invalid verdict {value!r}: use one of {', '.join(VERDICTS)}")
+    if key == "closed":
+        try:
+            ok = DATE_RE.fullmatch(value) and datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            ok = False
+        if not ok:
+            raise LabbookError(f"closed must be a date YYYY-MM-DD, got {value!r}")
+    if key == "supersedes":
+        check_ref(root, value)
+
+
+def cmd_set(args, root, now):
+    e = load_experiment(root, args.id)
+    fm = dict(e.fm)
+    for pair in args.pairs:
+        key, sep, value = pair.partition("=")
+        if not sep:
+            raise LabbookError(f"expected key=value, got {pair!r}")
+        if key not in SETTABLE:
+            raise LabbookError(f"cannot set {key!r}; settable keys: {', '.join(SETTABLE)}")
+        value = value or None
+        _check_value(root, key, value)
+        fm[key] = value
+    if fm["status"] == "done":
+        missing = [k for k in ("verdict", "closed", "headline") if fm.get(k) is None]
+        if missing:
+            raise LabbookError(f"status=done requires {', '.join(missing)}")
+    e.fm = fm
+    e.save()
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", type=Path, help="experiments directory "
@@ -473,6 +550,27 @@ def build_parser():
     p.add_argument("--author")
     p.add_argument("--informed-by", nargs="+", action="extend", default=[], metavar="ID")
     p.set_defaults(func=cmd_new)
+
+    run = sub.add_parser("run", help="record or update a run").add_subparsers(
+        dest="run_cmd", required=True)
+    for name, func in (("add", cmd_run_add), ("set", cmd_run_set)):
+        p = run.add_parser(name, parents=[common])
+        p.add_argument("id")
+        p.add_argument("name")
+        p.add_argument("--host")
+        p.add_argument("--slurm", help="SLURM job id")
+        p.add_argument("--where", help="output directory")
+        p.add_argument("--note")
+        if name == "add":
+            p.add_argument("--status", default="queued")
+        else:
+            p.add_argument("--status", required=True)
+        p.set_defaults(func=func)
+
+    p = sub.add_parser("set", parents=[common], help="set top-level fields")
+    p.add_argument("id")
+    p.add_argument("pairs", nargs="+", metavar="key=value")
+    p.set_defaults(func=cmd_set)
     return parser
 
 
