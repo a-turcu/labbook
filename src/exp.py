@@ -33,6 +33,14 @@ SLUG_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 RUN_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 REF_RE = re.compile(r"(?:(?P<repo>[A-Za-z0-9_.-]+):)?(?P<id>" + ID_RE.pattern + ")")
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+SLURM_STATES = {
+    **dict.fromkeys(("PENDING", "REQUEUED"), "queued"),
+    **dict.fromkeys(("RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED"), "running"),
+    "COMPLETED": "completed",
+    **dict.fromkeys(("FAILED", "NODE_FAIL", "OUT_OF_MEMORY", "BOOT_FAIL"), "failed"),
+    **dict.fromkeys(("CANCELLED", "PREEMPTED"), "cancelled"),
+    **dict.fromkeys(("TIMEOUT", "DEADLINE"), "timeout"),
+}
 
 
 class FormatError(ValueError):
@@ -530,6 +538,66 @@ def cmd_set(args, root, now):
     e.save()
 
 
+def cmd_jobs(args, root, now):
+    hosts = {}
+    for e in load_all_warn(root):
+        if e.status not in ("planned", "running"):
+            continue
+        for run in e.runs.values():
+            if run["status"] in ACTIVE_RUN and run["host"] and run["slurm"]:
+                hosts.setdefault(run["host"], {})[run["slurm"]] = None
+    for host in sorted(hosts):
+        print(host, ",".join(hosts[host]))
+
+
+def parse_sacct(lines):
+    """Map `JobID|State` lines to {job id: run status}, aggregating array tasks."""
+    states = {}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        job, _, state = (x.strip() for x in line.partition("|"))
+        if "." in job:  # job steps (123.batch) repeat their job's state
+            continue
+        state = state.split("|")[0].split(" ")[0].rstrip("+")
+        if state not in SLURM_STATES:
+            print(f"warning: unknown SLURM state {state!r} for job {job}", file=sys.stderr)
+            continue
+        states.setdefault(job.split("_")[0], []).append(SLURM_STATES[state])
+    result = {}
+    for job, sts in states.items():
+        if "running" in sts:
+            result[job] = "running"
+        elif "queued" in sts:
+            result[job] = "queued"
+        else:
+            result[job] = next((x for x in sts if x != "completed"), "completed")
+    return result
+
+
+def cmd_sacct(args, root, now):
+    states = parse_sacct(sys.stdin)
+    checked = changed = 0
+    for e in load_all_warn(root):
+        if e.status in ("done", "abandoned"):
+            continue
+        touched = False
+        for name, run in e.runs.items():
+            if (run["status"] not in ACTIVE_RUN or run["slurm"] not in states
+                    or (args.host and run["host"] != args.host)):
+                continue
+            touched, checked = True, checked + 1
+            run["checked"] = now.strftime(TIME_FMT)
+            new = states[run["slurm"]]
+            if new != run["status"]:
+                print(f"{e.id} {name}: {run['status']} -> {new}")
+                run["status"], changed = new, changed + 1
+        if touched:
+            e.save()
+    print(f"{checked} runs checked, {changed} changed")
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", type=Path, help="experiments directory "
@@ -571,6 +639,14 @@ def build_parser():
     p.add_argument("id")
     p.add_argument("pairs", nargs="+", metavar="key=value")
     p.set_defaults(func=cmd_set)
+
+    p = sub.add_parser("jobs", parents=[common], help="print active SLURM job ids per host")
+    p.set_defaults(func=cmd_jobs)
+
+    p = sub.add_parser("sacct", parents=[common],
+                       help="update runs from `sacct -n -P -o JobID,State` on stdin")
+    p.add_argument("--host", help="only update runs on this host")
+    p.set_defaults(func=cmd_sacct)
     return parser
 
 

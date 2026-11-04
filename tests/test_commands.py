@@ -222,3 +222,83 @@ class SetTest(ExperimentCase):
         e = self.load()
         self.assertEqual((e.status, e.fm["verdict"], e.fm["closed"], e.fm["headline"]),
                          ("done", "refuted", "2026-11-04", "slower"))
+
+
+class JobsTest(ExperimentCase):
+    def setUp(self):
+        super().setUp()
+        self.cli("new", "y", *NEW)
+        self.cli("new", "z", *NEW)
+        Y, Z = "2026-11-04-y", "2026-11-04-z"
+        self.ok("run", "add", ID, "r1", "--host", "snellius", "--slurm", "123")
+        self.ok("run", "add", ID, "r2", "--host", "snellius", "--slurm", "124",
+                "--status", "running")
+        self.ok("run", "add", ID, "local", "--where", "out/")
+        self.ok("run", "add", ID, "old", "--host", "snellius", "--slurm", "99",
+                "--status", "completed")
+        self.ok("run", "add", Y, "r1", "--host", "lumi", "--slurm", "555")
+        self.ok("run", "add", Y, "r2", "--host", "snellius", "--slurm", "125",
+                "--status", "running")
+        self.ok("run", "add", Z, "r1", "--host", "snellius", "--slurm", "126",
+                "--status", "running")
+        self.ok("set", Z, "status=abandoned")
+
+    def test_jobs(self):
+        out, _ = self.ok("jobs")
+        self.assertEqual(out, "lumi 555\nsnellius 123,124,125\n")
+
+    def test_jobs_skips_unparsable(self):
+        (self.root / "2026-11-04-broken.md").write_text("no front matter\n")
+        code, out, err = self.cli("jobs")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "lumi 555\nsnellius 123,124,125\n")
+        self.assertIn("2026-11-04-broken.md", err)
+
+    def test_sacct(self):
+        out, err = self.ok("sacct", "--host", "snellius",
+                           stdin="123|COMPLETED\n124|CANCELLED by 991\n\n125|RUNNING\n"
+                                 "99|FAILED\n126|COMPLETED\n555|COMPLETED\n777|BOGUS\n")
+        self.assertEqual(out, f"{ID} r1: queued -> completed\n"
+                              f"{ID} r2: running -> cancelled\n"
+                              "3 runs checked, 2 changed\n")
+        self.assertIn("unknown SLURM state", err)
+        self.assertIn("BOGUS", err)
+        runs = self.load().runs
+        self.assertEqual(runs["old"]["status"], "completed")
+        self.assertEqual(self.load("2026-11-04-y").runs["r1"]["status"], "queued")
+        self.assertEqual(self.load("2026-11-04-z").runs["r1"]["status"], "running")
+        self.assertEqual(self.load("2026-11-04-y").runs["r2"]["status"], "running")
+
+    def test_sacct_bumps_checked(self):
+        e = self.load()
+        e.runs["r2"]["checked"] = "2026-11-01T00:00"
+        e.save()
+        self.ok("sacct", stdin="124|RUNNING\n")
+        self.assertEqual(self.load().runs["r2"]["checked"], "2026-11-04T09:30")
+
+    def test_sacct_without_host_matches_all(self):
+        out, _ = self.ok("sacct", stdin="555|PENDING\n125|TIMEOUT\n")
+        self.assertIn("2026-11-04-y r2: running -> timeout\n", out)
+        self.assertTrue(out.endswith("2 runs checked, 1 changed\n"))
+
+    def test_state_mapping(self):
+        cases = {"PENDING": "queued", "REQUEUED": "queued", "RUNNING": "running",
+                 "CONFIGURING": "running", "COMPLETING": "running", "SUSPENDED": "running",
+                 "COMPLETED": "completed", "FAILED": "failed", "NODE_FAIL": "failed",
+                 "OUT_OF_MEMORY": "failed", "BOOT_FAIL": "failed",
+                 "CANCELLED": "cancelled", "CANCELLED+": "cancelled",
+                 "CANCELLED by 12": "cancelled", "PREEMPTED": "cancelled",
+                 "TIMEOUT": "timeout", "DEADLINE": "timeout"}
+        for state, expected in cases.items():
+            with self.subTest(state=state):
+                self.assertEqual(exp.parse_sacct([f"7|{state}"]), {"7": expected})
+
+    def test_array_aggregation(self):
+        agg = exp.parse_sacct
+        self.assertEqual(agg(["8_1|COMPLETED", "8_2|RUNNING", "8_[3-4]|PENDING"]),
+                         {"8": "running"})
+        self.assertEqual(agg(["8_1|COMPLETED", "8_[3-4]|PENDING"]), {"8": "queued"})
+        self.assertEqual(agg(["8_1|COMPLETED", "8_2|COMPLETED"]), {"8": "completed"})
+        self.assertEqual(agg(["8_1|COMPLETED", "8_2|TIMEOUT", "8_3|FAILED"]),
+                         {"8": "timeout"})
+        self.assertEqual(agg(["123_4|FAILED"]), {"123": "failed"})
