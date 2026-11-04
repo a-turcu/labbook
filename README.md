@@ -32,11 +32,10 @@ in `.agents/skills/` (commit them, together with `skills-lock.json`, so
 teammates get them too). Non-interactive, e.g. for GitHub Copilot:
 
 ```bash
-DISABLE_TELEMETRY=1 npx skills add git@gitlab.example.com:your-user/labbook.git --skill '*' -a github-copilot -y
+npx skills add git@gitlab.example.com:your-user/labbook.git --skill '*' -a github-copilot -y
 ```
 
-`DISABLE_TELEMETRY=1` stops `npx skills` from reporting the (private) repo URL
-to its public telemetry endpoint. Update later with `npx skills update`.
+Update later with `npx skills update`.
 
 The three skills are meant to be installed together; each carries its own copy
 of `exp.py`.
