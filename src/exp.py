@@ -38,7 +38,7 @@ class LabbookError(Exception):
 
 # ---------------------------------------------------------------- front matter
 
-DOC_RE = re.compile(r"---\n(.*?\n)?---(?:\n|$)", re.S)
+DOC_RE = re.compile(r"\ufeff?---\r?\n(.*?\n)?---[ \t]*(?:\r?\n|$)", re.S)
 LINE_RE = re.compile(r"(?P<indent> *)(?P<key>[A-Za-z0-9_.-]+):(?P<rest>.*)")
 KEY_RE = re.compile(r"[A-Za-z0-9_.-]+")
 PLAIN_BAD_START = "]{}&*!|>%@,?`"
@@ -47,7 +47,11 @@ MAX_DEPTH = 2
 
 
 def split_doc(text):
-    """Split a document into (front matter text, body)."""
+    """Split a document into (front matter text, body).
+
+    Accepts LF or CRLF line endings and a leading BOM; the closing '---' may
+    carry trailing whitespace. The body is returned byte-for-byte.
+    """
     m = DOC_RE.match(text)
     if not m:
         raise FormatError("front matter must start and end with a '---' line")
@@ -55,9 +59,9 @@ def split_doc(text):
 
 
 def _after_quote(rest, value):
-    rest = rest.strip()
-    if rest and not rest.startswith("#"):
-        raise FormatError(f"unexpected text after quoted value: {rest!r}")
+    tail = rest.strip()
+    if tail and not (tail.startswith("#") and rest[0].isspace()):
+        raise FormatError(f"unexpected text after quoted value: {tail!r}")
     return value
 
 
@@ -81,7 +85,8 @@ def _parse_scalar(s):
     if s.startswith("#"):
         return None
     s = s.split(" #", 1)[0].rstrip()
-    if s and (s[0] in PLAIN_BAD_START or s == "-" or s.startswith("- ") or ": " in s):
+    if s and (s[0] in PLAIN_BAD_START or s == "-" or s.startswith("- ") or ": " in s
+              or s.endswith(":")):
         raise FormatError(f"unsupported plain value (quote it, or avoid anchors, "
                           f"aliases, tags, block scalars and flow maps): {s}")
     return s or None
@@ -108,47 +113,47 @@ def _parse_value(s):
 
 def parse_front_matter(text):
     """Parse the supported YAML subset into str/None/list/dict values."""
-    if "\t" in text:
-        raise FormatError("tabs are not allowed in front matter")
     root = {}
     stack = [root]   # stack[d] is the map that receives keys at depth d
     pending = None   # (map, key) of an empty value that may open a nested map
-    for line in text.split("\n"):
-        line = line.removesuffix("\r")
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped == "-" or stripped.startswith("- "):
-            raise FormatError(f"block lists are not supported: {line}")
-        m = LINE_RE.fullmatch(line)
-        if not m or (m["rest"] and not m["rest"].startswith(" ")):
-            raise FormatError(f"expected 'key: value': {line}")
-        indent = len(m["indent"])
-        if indent % 2:
-            raise FormatError(f"indentation must be 2 spaces per level: {line}")
-        depth = indent // 2
-        if depth > MAX_DEPTH:
-            raise FormatError(f"maps nest at most {MAX_DEPTH} levels: {line}")
-        if pending and depth == len(stack):
-            parent, key = pending
-            parent[key] = {}
-            stack.append(parent[key])
-        elif depth >= len(stack):
-            raise FormatError(f"unexpected indentation: {line}")
-        del stack[depth + 1:]
-        target, key = stack[depth], m["key"]
-        if key in target:
-            raise FormatError(f"duplicate key: {key}")
-        target[key] = _parse_value(m["rest"])
-        pending = (target, key) if target[key] is None and depth < MAX_DEPTH else None
-    for key, empty in (("criteria", {}), ("runs", {}), ("informed_by", [])):
-        if key in root and root[key] is None:
-            root[key] = empty
-    if isinstance(root.get("runs"), dict):
-        for name, run in root["runs"].items():
-            if run is None:
-                root["runs"][name] = {}
+    for n, line in enumerate(text.split("\n"), 1):
+        try:
+            pending = _parse_line(line.removesuffix("\r"), stack, pending)
+        except FormatError as e:
+            raise FormatError(f"line {n}: {e}") from None
     return root
+
+
+def _parse_line(line, stack, pending):
+    """Parse one front matter line into stack; return the new pending entry."""
+    if "\t" in line:
+        raise FormatError("tabs are not allowed in front matter")
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return pending
+    if stripped == "-" or stripped.startswith("- "):
+        raise FormatError(f"block lists are not supported: {line}")
+    m = LINE_RE.fullmatch(line)
+    if not m or (m["rest"] and not m["rest"].startswith(" ")):
+        raise FormatError(f"expected 'key: value': {line}")
+    indent = len(m["indent"])
+    if indent % 2:
+        raise FormatError(f"indentation must be 2 spaces per level: {line}")
+    depth = indent // 2
+    if depth > MAX_DEPTH:
+        raise FormatError(f"maps nest at most {MAX_DEPTH} levels: {line}")
+    if pending and depth == len(stack):
+        parent, key = pending
+        parent[key] = {}
+        stack.append(parent[key])
+    elif depth >= len(stack):
+        raise FormatError(f"unexpected indentation: {line}")
+    del stack[depth + 1:]
+    target, key = stack[depth], m["key"]
+    if key in target:
+        raise FormatError(f"duplicate key: {key}")
+    target[key] = _parse_value(m["rest"])
+    return (target, key) if target[key] is None and depth < MAX_DEPTH else None
 
 
 def _needs_quotes(s):
@@ -169,9 +174,9 @@ def _dump_scalar(v):
 
 def _key_order(path, d):
     known = {(): TOP_KEYS, ("criteria",): CRITERIA_KEYS}.get(path, ())
-    keys = [k for k in known if k in d]
     if len(path) == 2 and path[0] == "runs":
-        keys = list(RUN_KEYS)
+        known = RUN_KEYS
+    keys = [k for k in known if k in d]
     return keys + [k for k in d if k not in keys]
 
 
@@ -185,7 +190,7 @@ def _emit(lines, path, value):
             raise FormatError(f"maps nest at most {MAX_DEPTH} levels: {'.'.join(path)}")
         lines.append(f"{pad}{key}:")
         for k in _key_order(path, value):
-            _emit(lines, path + (k,), value.get(k))
+            _emit(lines, path + (k,), value[k])
     elif isinstance(value, list):
         items = [_dump_scalar(x) for x in value]
         if any(not x or any(c in x for c in ",[]#") for x in items):
@@ -198,11 +203,39 @@ def _emit(lines, path, value):
 
 
 def dump_front_matter(fm):
-    """Write front matter in canonical form (no trailing newline)."""
+    """Write front matter in canonical form (no trailing newline).
+
+    Only keys present in fm are written, in canonical order: TOP_KEYS, then
+    CRITERIA_KEYS under criteria, RUN_KEYS under each run, each followed by
+    unknown keys in their existing order. An empty map is written as a bare
+    `key:` and therefore reads back as None; normalise() restores it.
+    """
     lines = []
     for k in _key_order((), fm):
         _emit(lines, (k,), fm[k])
     return "\n".join(lines)
+
+
+def normalise(fm):
+    """Return a copy of parsed front matter with the experiment shape filled in.
+
+    criteria/runs default to {}, informed_by to [] (when missing or None);
+    each run becomes a map holding every RUN_KEYS key (missing -> None) in
+    RUN_KEYS order, followed by its unknown keys.
+    """
+    fm = dict(fm)
+    for key, empty in (("criteria", {}), ("runs", {}), ("informed_by", [])):
+        if fm.get(key) is None:
+            fm[key] = empty
+    if isinstance(fm["runs"], dict):
+        runs = {}
+        for name, run in fm["runs"].items():
+            run = run or {}
+            if isinstance(run, dict):
+                run = {**{k: run.get(k) for k in RUN_KEYS}, **run}
+            runs[name] = run
+        fm["runs"] = runs
+    return fm
 
 
 def build_parser():

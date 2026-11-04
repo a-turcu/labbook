@@ -27,6 +27,8 @@ class LabbookCase(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err), \
                 mock.patch.object(sys, "stdin", io.StringIO(stdin)):
             try:
+                # --root goes last so it reaches the leaf (sub)command parser;
+                # subcommands must therefore not use nargs=REMAINDER.
                 code = exp.main([*args, "--root", str(self.root)], now=NOW)
             except SystemExit as e:
                 code = e.code if isinstance(e.code, int) else 1
