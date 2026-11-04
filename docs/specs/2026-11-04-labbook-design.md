@@ -207,6 +207,8 @@ top level) and exit non-zero on errors.
 | `run add <id> <name> [--host] [--slurm] [--where] [--status queued] [--note]` | Add a run; sets `submitted` and `checked` to now; sets experiment `status: running` if `planned`. |
 | `run set <id> <name> --status <s> [--note]` | Update a run's status; sets `checked` to now. |
 | `set <id> key=value ...` | Set top-level scalar fields (used by close: `status`, `verdict`, `closed`, `headline`, `code`). |
+| `jobs` | Print `<host> <id>,<id>` for every active SLURM run of an open experiment. |
+| `sacct --host <host>` | Read `sacct -P` output (`JobID\|State`) on stdin and update the matching active runs on that host. |
 | `index [--recurse]` | Write `INDEX.md`. `--recurse` also reads `docs/experiments/` in git submodules of the current repo. |
 | `list [--active] [--since DATE] [--json]` | Print experiments (with their runs and computed `led_to`) to stdout. `--active`: `planned`/`running` only. Agents use this instead of reading INDEX.md. |
 | `check` | Validate all files (see below). |
@@ -289,10 +291,11 @@ Steps:
 - **Record a submission**: identify the open experiment (ask if ambiguous),
   `exp.py run add` with host, SLURM id and output location.
 - **Record an observed status change**: `exp.py run set`.
-- **Refresh from the cluster**: only when the user asks. For each active run
-  with a `host` and `slurm`, run `ssh <host> sacct -j <ids> -X -n -o
-  JobID,State`, map states to run statuses and `exp.py run set` each. Report
-  what changed.
+- **Refresh from the cluster**: only when the user asks. `exp.py jobs` prints
+  `<host> <id>,<id>` for active SLURM runs; for each line run
+  `ssh <host> sacct -X -n -P -o JobID,State -j <ids> | exp.py sacct --host <host>`,
+  which maps SLURM states to run statuses and updates the runs. Report what
+  changed.
 - If every run of a `running` experiment has finished, tell the user and
   suggest `labbook-close`. Do not close automatically.
 - Commit file changes (`labbook: update <id>`).
