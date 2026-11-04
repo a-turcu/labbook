@@ -26,6 +26,14 @@ class ViewCase(LabbookCase):
               "criteria": {"confirm": "C", "refute": "R"}, "informed_by": [], **fields}
         exp.Experiment(root / f"{exp_id}.md", exp.normalise(fm), "\n## Why\n").save()
 
+    def submodule(self):
+        sub = self.project / "libs" / "sub" / "docs" / "experiments"
+        sub.mkdir(parents=True)
+        (self.project / ".gitmodules").write_text(
+            '[submodule "sub"]\n\tpath = libs/sub\n\turl = x\n'
+            '[submodule "gone"]\n\tpath = gone\n')
+        return sub
+
     def ok(self, *args):
         code, out, err = self.cli(*args)
         self.assertEqual(code, 0, err)
@@ -70,13 +78,10 @@ class ListTest(ViewCase):
         self.assertEqual(data[0]["path"], str(self.root / f"{NEW_}.md"))
 
     def test_recurse(self):
-        sub = self.project / "libs" / "sub" / "docs" / "experiments"
-        sub.mkdir(parents=True)
-        (self.project / ".gitmodules").write_text(
-            '[submodule "sub"]\n\tpath = libs/sub\n\turl = x\n'
-            '[submodule "gone"]\n\tpath = gone\n')
+        sub = self.submodule()
         self.make("2026-09-01-base", root=sub)
-        self.make("2026-09-02-next", root=sub, informed_by=["2026-09-01-base"])
+        self.make("2026-09-02-next", root=sub, informed_by=["2026-09-01-base"],
+                  supersedes="2026-09-01-base")
         self.make("2026-11-04-uses", informed_by=["sub:2026-09-02-next"])
         self.assertNotIn("sub:2026-09-01-base", self.ok("list"))
         data = {d["id"] if not d["repo"] else f"{d['repo']}:{d['id']}": d
@@ -84,6 +89,10 @@ class ListTest(ViewCase):
         self.assertEqual(data["sub:2026-09-02-next"]["led_to"], ["2026-11-04-uses"])
         self.assertEqual(data["sub:2026-09-01-base"]["led_to"], ["sub:2026-09-02-next"])
         self.assertEqual(data["sub:2026-09-01-base"]["repo"], "sub")
+        self.assertEqual(data["sub:2026-09-02-next"]["informed_by"], ["sub:2026-09-01-base"])
+        self.assertEqual(data["sub:2026-09-02-next"]["supersedes"], "sub:2026-09-01-base")
+        self.assertEqual(data["2026-11-04-uses"]["informed_by"], ["sub:2026-09-02-next"])
+        self.assertEqual(data[NEW_]["supersedes"], OLD)
         self.assertIn("sub:2026-09-02-next  [planned]", self.ok("list", "--recurse"))
 
     def test_skips_unparsable(self):
@@ -117,6 +126,17 @@ class GraphTest(ViewCase):
         for status in exp.STATUSES:
             self.assertTrue(any(line.strip().startswith(f"classDef {status} ") for line in lines))
 
+    def test_duplicate_and_missing_ids_stay_separate(self):
+        (self.root / f"{MID}.md").rename(self.root / "2026-11-02-copy.md")
+        self.make(MID)
+        self.make("2026-11-03-noid")
+        e = exp.Experiment.load(self.root / "2026-11-03-noid.md")
+        del e.fm["id"]
+        e.save()
+        lines = self.ok("graph").splitlines()
+        self.assertEqual(sum(f'["{MID}<br/>' in line for line in lines), 2)
+        self.assertTrue(any('["2026-11-03-noid<br/>' in line for line in lines), lines)
+
 
 class IndexTest(ViewCase):
     def test_index(self):
@@ -140,6 +160,26 @@ class IndexTest(ViewCase):
                       f"no \\| gain |  | {MID} |", table)
         graph = self.ok("graph")
         self.assertIn(f"## Graph\n\n```mermaid\n{graph}```\n", text)
+
+    def test_recurse(self):
+        sub = self.submodule()
+        self.make("2026-09-01-subopen", root=sub, title="Sub open")
+        self.make("2026-09-02-subdone", root=sub, status="done", verdict="confirmed",
+                  closed="2026-09-03", headline="h", supersedes=f"proj:{MID}")
+        self.make("2026-11-04-uses", informed_by=["sub:2026-09-02-subdone"])
+        self.ok("index", "--recurse")
+        text = (self.root / "INDEX.md").read_text()
+        active = text.split("## Active")[1].split("## All experiments")[0]
+        self.assertIn("- **sub:2026-09-01-subopen** (planned): Sub open", active)
+        self.assertNotIn("subdone", active)
+        table = text.split("## All experiments")[1].split("## Graph")[0]
+        self.assertIn(f"| {MID} | running |  | ~~Title {MID}~~ |", table)
+        self.assertIn("| 2026-11-04-uses | planned |  | Title 2026-11-04-uses |  "
+                      "| sub:2026-09-02-subdone |  |", table)
+        self.assertIn("| sub:2026-09-02-subdone | done | confirmed | Title 2026-09-02-subdone "
+                      "| h |  | 2026-11-04-uses |", table)
+        self.ok("index")
+        self.assertNotIn("subopen", (self.root / "INDEX.md").read_text())
 
     def test_no_active(self):
         for e in (MID, NEW_):

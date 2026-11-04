@@ -314,8 +314,9 @@ _What the result means and the verdict against the criteria. Filled in at close.
 
 SCALAR_TOP_KEYS = tuple(k for k in TOP_KEYS if k not in ("criteria", "informed_by", "runs"))
 
-
 class Experiment:
+    home = None  # for submodule experiments loaded by collect: the umbrella repo name
+
     def __init__(self, path, fm, body, repo=None):
         self.path, self.fm, self.body, self.repo = Path(path), fm, body, repo
 
@@ -368,17 +369,14 @@ class Experiment:
     def runs(self):
         return self.fm["runs"]
 
-
 def iter_files(root):
     return sorted(p for p in Path(root).glob("*.md") if p.name not in ("README.md", "INDEX.md"))
-
 
 def load_experiment(root, exp_id):
     path = Path(root) / f"{exp_id}.md"
     if not ID_RE.fullmatch(exp_id) or not path.is_file():
         raise LabbookError(f"unknown experiment: {exp_id}")
     return Experiment.load(path)
-
 
 def load_all(root, repo=None):
     """Return (experiments, errors); errors are '<file>: <message>' strings."""
@@ -390,49 +388,34 @@ def load_all(root, repo=None):
             errors.append(str(e))
     return exps, errors
 
-
 def load_all_warn(root, recurse=False):
     exps, errors = collect(root, recurse)
     for err in errors:
         print(f"warning: skipping {err}", file=sys.stderr)
     return exps
 
+def submodules(project):
+    """Map each git submodule's name (last path component) to its path in project."""
+    gitmodules = Path(project) / ".gitmodules"
+    if not gitmodules.is_file():
+        return {}
+    text = gitmodules.read_text(encoding="utf-8")
+    return {Path(p).name: Path(p) for p in re.findall(r"^\s*path\s*=\s*(.+?)\s*$", text, re.M)}
 
 def collect(root, recurse=False):
     """Load root's experiments and, with recurse, those of git submodules."""
     exps, errors = load_all(root)
-    gitmodules = project_dir(root) / ".gitmodules"
-    if recurse and gitmodules.is_file():
-        text = gitmodules.read_text(encoding="utf-8")
-        for sub in re.findall(r"^\s*path\s*=\s*(.+?)\s*$", text, re.M):
-            d = project_dir(root) / sub / "docs" / "experiments"
+    if recurse:
+        project = project_dir(root)
+        for name, sub in submodules(project).items():
+            d = project / sub / "docs" / "experiments"
             if d.is_dir():
-                more, errs = load_all(d, Path(sub).name)
+                more, errs = load_all(d, name)
+                for e in more:
+                    e.home = project.name
                 exps += more
                 errors += [f"{sub}: {err}" for err in errs]
     return exps, errors
-
-
-def qualify(e, ref):
-    """Make a reference written inside e comparable to Experiment.ref."""
-    return f"{e.repo}:{ref}" if e.repo and ":" not in ref else ref
-
-
-def parents(e):
-    return [qualify(e, r) for r in e.fm["informed_by"]]
-
-
-def newest_first(exps):
-    return sorted(exps, key=lambda e: (e.fm.get("created") or "", e.id or ""), reverse=True)
-
-
-def led_to(exps):
-    children = {}
-    for e in newest_first(exps):
-        for ref in parents(e):
-            children.setdefault(ref, []).append(e.ref)
-    return children
-
 
 def find_root(arg):
     if arg:
@@ -444,21 +427,40 @@ def find_root(arg):
         raise LabbookError("not inside a git repository; pass --root") from None
     return Path(top) / "docs" / "experiments"
 
-
 def project_dir(root):
     return root.parent.parent
-
 
 def opt(value):
     """Normalise a CLI-supplied value: empty string means unset."""
     return value or None
 
+def git_user():
+    try:
+        name = subprocess.run(["git", "config", "user.name"], capture_output=True,
+                              text=True).stdout.strip()
+    except OSError:
+        name = ""
+    return name or os.environ.get("USER") or "unknown"
+
+
+# ----------------------------------------------------------- references & time
+
+
+def qualify(e, ref):
+    """Make a reference written inside e comparable to Experiment.ref."""
+    repo, sep, exp_id = ref.rpartition(":")
+    if not sep:
+        return f"{e.repo}:{ref}" if e.repo else ref
+    return exp_id if repo == e.home else ref
+
+def parents(e):
+    return [qualify(e, r) for r in e.fm["informed_by"]]
 
 def resolve_ref(ref, root):
     """Return the file a reference points to, or None.
 
-    `<repo>:<id>` is looked up in a submodule (<project>/<repo>) or a sibling
-    checkout (<project>/../<repo>).
+    `<repo>:<id>` is looked up in the submodule named <repo> (at its .gitmodules
+    path), then <project>/<repo>, then a sibling checkout <project>/../<repo>.
     """
     m = REF_RE.fullmatch(ref or "")
     if not m:
@@ -466,20 +468,30 @@ def resolve_ref(ref, root):
     root = Path(root)
     if m["repo"]:
         proj = project_dir(root)
-        paths = [d / m["repo"] / "docs" / "experiments" / f"{m['id']}.md"
-                 for d in (proj, proj.parent)]
+        subs = submodules(proj)
+        dirs = [proj / subs[m["repo"]]] if m["repo"] in subs else []
+        dirs += [proj / m["repo"], proj.parent / m["repo"]]
+        paths = [d / "docs" / "experiments" / f"{m['id']}.md" for d in dirs]
     else:
         paths = [root / f"{ref}.md"]
     return next((p for p in paths if p.is_file()), None)
 
+def ref_error(ref, root):
+    """Return (message, fatal) for a malformed or unresolved reference, else None.
 
-def check_ref(root, ref):
+    An unresolved cross-repo reference is not fatal: that repo may not be checked out.
+    """
     m = REF_RE.fullmatch(ref or "")
     if not m:
-        raise LabbookError(f"malformed reference {ref!r}: expected <id> or <repo>:<id>")
-    if not m["repo"] and not resolve_ref(ref, root):
-        raise LabbookError(f"unknown experiment: {ref}")
+        return f"malformed reference {ref!r}: expected <id> or <repo>:<id>", True
+    if not resolve_ref(ref, root):
+        return f"cannot resolve {ref}", not m["repo"]
+    return None
 
+def check_ref(root, ref):
+    err = ref_error(ref, root)
+    if err and err[1]:
+        raise LabbookError(err[0])
 
 def parse_time(value, fmt):
     """Parse a date/time written exactly in fmt (zero-padded), else None."""
@@ -489,14 +501,6 @@ def parse_time(value, fmt):
         return None
     return t if t.strftime(fmt) == value else None
 
-
-def git_user():
-    try:
-        name = subprocess.run(["git", "config", "user.name"], capture_output=True,
-                              text=True).stdout.strip()
-    except OSError:
-        name = ""
-    return name or os.environ.get("USER") or "unknown"
 
 # -------------------------------------------------------------------- commands
 
@@ -513,7 +517,6 @@ def _agents_text(text):
     if text:
         return text.rstrip("\n") + "\n\n" + AGENTS_BLOCK, "appended labbook block to"
     return AGENTS_BLOCK, "created"
-
 
 def cmd_init(args, root, now):
     agents = project_dir(root) / "AGENTS.md"
@@ -534,7 +537,6 @@ def cmd_init(args, root, now):
             print(f"added INDEX.md to {ignore}")
     agents.write_text(agents_text, encoding="utf-8")
     print(f"{action} {agents}")
-
 
 def cmd_new(args, root, now):
     if not SLUG_RE.fullmatch(args.slug):
@@ -558,11 +560,10 @@ def cmd_new(args, root, now):
     e.save()
     print(e.path)
 
-
 def _check_run_status(status):
-    if status not in RUN_STATUSES:
-        raise LabbookError(f"invalid run status {status!r}: use one of {', '.join(RUN_STATUSES)}")
-
+    err = field_error("run status", status)
+    if err:
+        raise LabbookError(err)
 
 def cmd_run_add(args, root, now):
     e = load_experiment(root, args.id)
@@ -582,7 +583,6 @@ def cmd_run_add(args, root, now):
         e.fm["status"] = "running"
     e.save()
 
-
 def cmd_run_set(args, root, now):
     e = load_experiment(root, args.id)
     if args.name not in e.runs:
@@ -596,22 +596,14 @@ def cmd_run_set(args, root, now):
             run[key] = opt(getattr(args, key))
     e.save()
 
-
 def _check_value(root, key, value):
-    if value is None:
-        if key == "status":
-            raise LabbookError("status cannot be empty")
-        return
-    if key == "status" and value not in STATUSES:
-        raise LabbookError(f"invalid status {value!r}: use one of {', '.join(STATUSES)}")
-    if key == "verdict" and value not in VERDICTS:
-        raise LabbookError(f"invalid verdict {value!r}: use one of {', '.join(VERDICTS)}")
-    if key == "closed":
-        if not parse_time(value, "%Y-%m-%d"):
-            raise LabbookError(f"closed must be a date YYYY-MM-DD, got {value!r}")
-    if key == "supersedes":
+    if value is None and key == "status":
+        raise LabbookError("status cannot be empty")
+    err = field_error(key, value)
+    if err:
+        raise LabbookError(err)
+    if key == "supersedes" and value is not None:
         check_ref(root, value)
-
 
 def cmd_set(args, root, now):
     e = load_experiment(root, args.id)
@@ -634,7 +626,6 @@ def cmd_set(args, root, now):
     e.fm = fm
     e.save()
 
-
 def cmd_jobs(args, root, now):
     hosts = {}
     for e in load_all_warn(root):
@@ -645,7 +636,6 @@ def cmd_jobs(args, root, now):
                 hosts.setdefault(run["host"], {})[run["slurm"]] = None
     for host in sorted(hosts):
         print(host, ",".join(hosts[host]))
-
 
 def parse_sacct(lines):
     """Map `JobID|State` lines to {job id: run status}, aggregating array tasks."""
@@ -673,7 +663,6 @@ def parse_sacct(lines):
             result[job] = next((x for x in sts if x != "completed"), "completed")
     return result
 
-
 def cmd_sacct(args, root, now):
     states = parse_sacct(sys.stdin)
     checked = changed = 0
@@ -696,6 +685,27 @@ def cmd_sacct(args, root, now):
     print(f"{checked} runs checked, {changed} changed")
 
 
+# ----------------------------------------------------------------------- check
+
+
+FIELD_CHOICES = {"status": STATUSES, "verdict": VERDICTS, "run status": RUN_STATUSES}
+
+def field_error(key, value):
+    """Return why value is invalid for key, or None.
+
+    Keys: status, verdict, created, closed and "run status". An empty value
+    is accepted except for "run status"; required fields are checked separately.
+    """
+    if key in FIELD_CHOICES:
+        if value is None and key != "run status":
+            return None
+        if value not in FIELD_CHOICES[key]:
+            return f"invalid {key} {value!r}: use one of {', '.join(FIELD_CHOICES[key])}"
+    elif key in ("created", "closed"):
+        if value is not None and not parse_time(value, "%Y-%m-%d"):
+            return f"{key} must be a date YYYY-MM-DD, got {value!r}"
+    return None
+
 def validate(e, now):
     """Return (errors, warnings) for one experiment."""
     fm, errors, warnings = e.fm, [], []
@@ -711,16 +721,12 @@ def validate(e, now):
             errors.append(f"malformed id {e.id!r}: expected YYYY-MM-DD-<slug>")
         elif e.id != e.path.stem:
             errors.append(f"id {e.id} does not match the file name")
-    for key, allowed in (("status", STATUSES), ("verdict", VERDICTS)):
-        if fm.get(key) is not None and fm[key] not in allowed:
-            errors.append(f"invalid {key} {fm[key]!r}: use one of {', '.join(allowed)}")
-    for key in ("created", "closed"):
-        if fm.get(key) is not None and not parse_time(fm[key], "%Y-%m-%d"):
-            errors.append(f"{key} must be a date YYYY-MM-DD, got {fm[key]!r}")
+    errors += [err for err in (field_error(k, fm.get(k))
+                               for k in ("status", "verdict", "created", "closed")) if err]
     for name, run in e.runs.items():
-        if run["status"] not in RUN_STATUSES:
-            errors.append(f"runs.{name}.status must be one of {', '.join(RUN_STATUSES)}, "
-                          f"got {run['status']!r}")
+        err = field_error("run status", run["status"])
+        if err:
+            errors.append(f"runs.{name}: {err}")
         for key in ("submitted", "checked"):
             if run[key] is not None and not parse_time(run[key], TIME_FMT):
                 errors.append(f"runs.{name}.{key} must be YYYY-MM-DDTHH:MM, got {run[key]!r}")
@@ -736,17 +742,15 @@ def validate(e, now):
     refs = [("informed_by", r) for r in fm["informed_by"]]
     if fm.get("supersedes") is not None:
         refs.append(("supersedes", fm["supersedes"]))
+    own = {e.id, e.ref, f"{project_dir(e.path.parent).name}:{e.id}"}
     for key, ref in refs:
-        m = REF_RE.fullmatch(ref)
-        if not m:
-            errors.append(f"{key}: malformed reference {ref!r}")
-        elif ref == e.id:
+        err = ref_error(ref, e.path.parent)
+        if ref in own:
             errors.append(f"{key}: experiment refers to itself")
-        elif not resolve_ref(ref, e.path.parent):
-            (warnings if m["repo"] else errors).append(f"{key}: cannot resolve {ref}")
+        elif err:
+            (errors if err[1] else warnings).append(f"{key}: {err[0]}")
     warnings += [f"unknown key: {k}" for k in fm if k not in TOP_KEYS]
     return errors, warnings
-
 
 def cmd_check(args, root, now):
     exps, errors = load_all(root)
@@ -769,18 +773,29 @@ def cmd_check(args, root, now):
     print(f"ok: {len(exps)} experiments" + (f", {len(warnings)} warnings" if warnings else ""))
 
 
+# ----------------------------------------------------------------------- views
+
+
+def newest_first(exps):
+    return sorted(exps, key=lambda e: (e.fm.get("created") or "", e.id or ""), reverse=True)
+
+def led_to(exps):
+    children = {}
+    for e in newest_first(exps):
+        for ref in parents(e):
+            children.setdefault(ref, []).append(e.ref)
+    return children
+
 def run_line(name, run):
     parts = [f"{name}:", run["status"]]
     parts += [run["host"] and f"@ {run['host']}", run["slurm"] and f"slurm {run['slurm']}",
               run["checked"] and f"(checked {run['checked']})", run["where"]]
     return " ".join(p for p in parts if p)
 
-
 def _touches(e, since):
     dates = [e.fm.get("created"), e.fm.get("closed")]
     dates += [run[k] for run in e.runs.values() for k in ("submitted", "checked")]
     return any(d[:10] >= since for d in dates if d)
-
 
 def cmd_list(args, root, now):
     if args.since and not parse_time(args.since, "%Y-%m-%d"):
@@ -790,7 +805,9 @@ def cmd_list(args, root, now):
     exps = [e for e in newest_first(exps) if (not args.active or e.is_open)
             and (not args.since or _touches(e, args.since))]
     if args.json:
-        print(json.dumps([{**e.fm, "led_to": children.get(e.ref, []), "repo": e.repo,
+        print(json.dumps([{**e.fm, "informed_by": parents(e),
+                           "supersedes": e.fm.get("supersedes") and qualify(e, e.fm["supersedes"]),
+                           "led_to": children.get(e.ref, []), "repo": e.repo,
                            "path": str(e.path)} for e in exps], indent=2))
         return
     for e in exps:
@@ -804,7 +821,6 @@ def cmd_list(args, root, now):
         for name, run in e.runs.items():
             print(f"  run {run_line(name, run)}")
 
-
 GRAPH_CLASSES = """\
   classDef planned fill:#eef3ff,stroke:#5b7bd5
   classDef running fill:#fff4d6,stroke:#d59b00
@@ -812,37 +828,39 @@ GRAPH_CLASSES = """\
   classDef abandoned fill:#eeeeee,stroke:#999999,color:#666666
   classDef external fill:#ffffff,stroke:#999999,stroke-dasharray: 5 5"""
 
-
 def graph(exps):
     exps = newest_first(exps)
-    ids, nodes, edges = {}, [], []
+    ids, by_ref, nodes, edges = {}, {}, [], []
 
-    def node(ref, label, cls):
-        if ref not in ids:
-            ids[ref] = f"n{len(ids)}"
+    def node(key, label, cls):
+        # experiments are keyed by path, references by their string
+        if key not in ids:
+            ids[key] = f"n{len(ids)}"
             label = label.replace('"', "#quot;")
-            nodes.append(f'  {ids[ref]}["{label}"]' + (f":::{cls}" if cls else ""))
-        return ids[ref]
+            nodes.append(f'  {ids[key]}["{label}"]' + (f":::{cls}" if cls else ""))
+        return ids[key]
+
+    def target(ref):
+        return by_ref.get(ref) or node(ref, ref, "external")
 
     for e in exps:
         status = e.status if e.status in STATUSES else None
-        node(e.ref, f"{e.ref}<br/>{e.fm.get('title') or ''}", status)
+        n = node(e.path, f"{e.ref or e.path.stem}<br/>{e.fm.get('title') or ''}", status)
+        if e.ref:
+            by_ref.setdefault(e.ref, n)
     for e in exps:
         for ref in parents(e):
-            edges.append(f"  {node(ref, ref, 'external')} --> {ids[e.ref]}")
+            edges.append(f"  {target(ref)} --> {ids[e.path]}")
         if e.fm.get("supersedes"):
             old = qualify(e, e.fm["supersedes"])
-            edges.append(f"  {ids[e.ref]} -. supersedes .-> {node(old, old, 'external')}")
+            edges.append(f"  {ids[e.path]} -. supersedes .-> {target(old)}")
     return "\n".join(["flowchart LR", *nodes, *edges, GRAPH_CLASSES])
-
 
 def cmd_graph(args, root, now):
     print(graph(load_all_warn(root, args.recurse)))
 
-
 def _cell(value):
     return (value or "").replace("|", "\\|").replace("\n", " ")
-
 
 def cmd_index(args, root, now):
     exps = newest_first(load_all_warn(root, args.recurse))
@@ -870,14 +888,20 @@ def cmd_index(args, root, now):
         lines.append("| " + " | ".join(cells) + " |")
     lines += ["", "## Graph", "", "```mermaid", graph(exps), "```", ""]
     path = root / "INDEX.md"
-    path.write_text("\n".join(lines), encoding="utf-8")
+    with path.open("w", encoding="utf-8", newline="") as f:
+        f.write("\n".join(lines))
     print(path)
+
+
+# ------------------------------------------------------------------------- cli
 
 
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", type=Path, help="experiments directory "
                         "(default: <git toplevel>/docs/experiments)")
+    recurse = argparse.ArgumentParser(add_help=False)
+    recurse.add_argument("--recurse", action="store_true", help="include git submodules")
     parser = argparse.ArgumentParser(prog="exp.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -928,18 +952,16 @@ def build_parser():
     p = sub.add_parser("check", parents=[common], help="validate all experiment files")
     p.set_defaults(func=cmd_check)
 
-    p = sub.add_parser("list", parents=[common], help="print experiments, newest first")
+    p = sub.add_parser("list", parents=[common, recurse], help="print experiments, newest first")
     p.add_argument("--active", action="store_true", help="planned and running only")
     p.add_argument("--since", metavar="YYYY-MM-DD",
                    help="created, closed or with run activity on or after this date")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--recurse", action="store_true", help="include git submodules")
     p.set_defaults(func=cmd_list)
 
     for name, func, help_ in (("index", cmd_index, "write INDEX.md"),
                               ("graph", cmd_graph, "print a Mermaid graph of informed_by")):
-        p = sub.add_parser(name, parents=[common], help=help_)
-        p.add_argument("--recurse", action="store_true", help="include git submodules")
+        p = sub.add_parser(name, parents=[common, recurse], help=help_)
         p.set_defaults(func=func)
     return parser
 

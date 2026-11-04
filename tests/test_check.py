@@ -1,4 +1,6 @@
-from tests.helpers import LabbookCase, exp
+from pathlib import Path
+
+from tests.helpers import NOW, LabbookCase, exp
 
 NEW = ("--title", "T", "--hypothesis", "H", "--confirm", "C", "--refute", "R",
        "--author", "a")
@@ -14,7 +16,7 @@ class CheckTest(LabbookCase):
     def edit(self, exp_id=A, rename=None, **fields):
         e = exp.load_experiment(self.root, exp_id)
         for key, value in fields.items():
-            if value is ...:
+            if value is ...:  # ... removes the key from the front matter
                 e.fm.pop(key, None)
             else:
                 e.fm[key] = value
@@ -57,7 +59,7 @@ class CheckTest(LabbookCase):
         self.assert_error("malformed id", file="Bad Id.md")
 
     def test_missing_required(self):
-        for key in ("title", "author", "created", "hypothesis"):
+        for key in ("title", "status", "author", "created", "hypothesis"):
             with self.subTest(key=key):
                 self.cli("new", "x", *NEW)
                 self.edit("2026-11-04-x", **{key: ...})
@@ -80,7 +82,7 @@ class CheckTest(LabbookCase):
         e = exp.load_experiment(self.root, A)
         e.runs["r1"]["status"] = "lost"
         e.save()
-        self.assert_error("runs.r1.status")
+        self.assert_error("runs.r1: invalid run status")
 
     def test_invalid_dates(self):
         self.edit(created="2026-11-4")
@@ -110,6 +112,13 @@ class CheckTest(LabbookCase):
     def test_self_reference(self):
         self.edit(informed_by=[A])
         self.assert_error("itself")
+        self.edit(informed_by=[f"proj:{A}"])
+        self.assert_error("itself")
+        self.edit(informed_by=[], supersedes=f"proj:{A}")
+        self.assert_error("itself")
+        e = exp.Experiment.load(self.root / f"{A}.md", repo="r")
+        e.fm["supersedes"] = f"r:{A}"
+        self.assertIn("supersedes: experiment refers to itself", exp.validate(e, NOW)[0])
 
     def test_duplicate_id(self):
         self.cli("new", "b", *NEW)
@@ -155,9 +164,9 @@ class CheckTest(LabbookCase):
         self.assertEqual(self.check(), (0, ["ok: 2 experiments"]))
 
     def test_cross_repo_resolution(self):
-        for base in (self.project, self.project.parent):
+        for base, name in ((self.project, "inside"), (self.project.parent, "sibling")):
             with self.subTest(base=base):
-                repo = base / f"r{len(str(base))}"
+                repo = base / name
                 (repo / "docs" / "experiments").mkdir(parents=True)
                 (repo / "docs" / "experiments" / "2026-01-01-x.md").write_text("---\n---\n")
                 self.edit(informed_by=[f"{repo.name}:2026-01-01-x"])
@@ -166,3 +175,12 @@ class CheckTest(LabbookCase):
                                  repo / "docs" / "experiments" / "2026-01-01-x.md")
         self.assertIsNone(exp.resolve_ref("nope:2026-01-01-x", self.root))
         self.assertEqual(exp.resolve_ref(A, self.root), self.root / f"{A}.md")
+
+    def test_nested_submodule_resolution(self):
+        sub = self.project / "libs" / "sub" / "docs" / "experiments"
+        sub.mkdir(parents=True)
+        (sub / "2026-01-01-x.md").write_text("---\n---\n")
+        (self.project / ".gitmodules").write_text('[submodule "sub"]\n\tpath = libs/sub\n')
+        self.assertEqual(exp.submodules(self.project), {"sub": Path("libs/sub")})
+        self.edit(informed_by=["sub:2026-01-01-x"])
+        self.assertEqual(self.check(), (0, ["ok: 1 experiments"]))
