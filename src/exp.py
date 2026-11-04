@@ -33,7 +33,6 @@ ID_RE = re.compile(r"\d{4}-\d{2}-\d{2}-[a-z0-9]+(-[a-z0-9]+)*")
 SLUG_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 RUN_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 REF_RE = re.compile(r"(?:(?P<repo>[A-Za-z0-9_.-]+):)?(?P<id>" + ID_RE.pattern + ")")
-DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 SLURM_STATES = {
     **dict.fromkeys(("PENDING", "REQUEUED"), "queued"),
     **dict.fromkeys(("RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED"), "running"),
@@ -419,12 +418,40 @@ def opt(value):
     return value or None
 
 
+def resolve_ref(ref, root):
+    """Return the file a reference points to, or None.
+
+    `<repo>:<id>` is looked up in a submodule (<project>/<repo>) or a sibling
+    checkout (<project>/../<repo>).
+    """
+    m = REF_RE.fullmatch(ref or "")
+    if not m:
+        return None
+    root = Path(root)
+    if m["repo"]:
+        proj = project_dir(root)
+        paths = [d / m["repo"] / "docs" / "experiments" / f"{m['id']}.md"
+                 for d in (proj, proj.parent)]
+    else:
+        paths = [root / f"{ref}.md"]
+    return next((p for p in paths if p.is_file()), None)
+
+
 def check_ref(root, ref):
     m = REF_RE.fullmatch(ref or "")
     if not m:
         raise LabbookError(f"malformed reference {ref!r}: expected <id> or <repo>:<id>")
-    if not m["repo"] and not (Path(root) / f"{ref}.md").is_file():
+    if not m["repo"] and not resolve_ref(ref, root):
         raise LabbookError(f"unknown experiment: {ref}")
+
+
+def parse_time(value, fmt):
+    """Parse a date/time written exactly in fmt (zero-padded), else None."""
+    try:
+        t = datetime.strptime(value, fmt)
+    except (TypeError, ValueError):
+        return None
+    return t if t.strftime(fmt) == value else None
 
 
 def git_user():
@@ -544,11 +571,7 @@ def _check_value(root, key, value):
     if key == "verdict" and value not in VERDICTS:
         raise LabbookError(f"invalid verdict {value!r}: use one of {', '.join(VERDICTS)}")
     if key == "closed":
-        try:
-            ok = DATE_RE.fullmatch(value) and datetime.strptime(value, "%Y-%m-%d")
-        except ValueError:
-            ok = False
-        if not ok:
+        if not parse_time(value, "%Y-%m-%d"):
             raise LabbookError(f"closed must be a date YYYY-MM-DD, got {value!r}")
     if key == "supersedes":
         check_ref(root, value)
@@ -637,6 +660,79 @@ def cmd_sacct(args, root, now):
     print(f"{checked} runs checked, {changed} changed")
 
 
+def validate(e, now):
+    """Return (errors, warnings) for one experiment."""
+    fm, errors, warnings = e.fm, [], []
+    required = ["id", "title", "status", "created", "author", "hypothesis"]
+    if fm.get("status") == "done":
+        required += ["verdict", "closed", "headline"]
+    missing = [k for k in required if fm.get(k) is None]
+    missing += [f"criteria.{k}" for k in CRITERIA_KEYS if fm["criteria"].get(k) is None]
+    if missing:
+        errors.append(f"missing required fields: {', '.join(missing)}")
+    if e.id is not None:
+        if not ID_RE.fullmatch(e.id):
+            errors.append(f"malformed id {e.id!r}: expected YYYY-MM-DD-<slug>")
+        elif e.id != e.path.stem:
+            errors.append(f"id {e.id} does not match the file name")
+    for key, allowed in (("status", STATUSES), ("verdict", VERDICTS)):
+        if fm.get(key) is not None and fm[key] not in allowed:
+            errors.append(f"invalid {key} {fm[key]!r}: use one of {', '.join(allowed)}")
+    for key in ("created", "closed"):
+        if fm.get(key) is not None and not parse_time(fm[key], "%Y-%m-%d"):
+            errors.append(f"{key} must be a date YYYY-MM-DD, got {fm[key]!r}")
+    for name, run in e.runs.items():
+        if run["status"] not in RUN_STATUSES:
+            errors.append(f"runs.{name}.status must be one of {', '.join(RUN_STATUSES)}, "
+                          f"got {run['status']!r}")
+        for key in ("submitted", "checked"):
+            if run[key] is not None and not parse_time(run[key], TIME_FMT):
+                errors.append(f"runs.{name}.{key} must be YYYY-MM-DDTHH:MM, got {run[key]!r}")
+        checked = parse_time(run["checked"], TIME_FMT)
+        if run["status"] in ACTIVE_RUN and checked and (
+                now - checked).total_seconds() > STALE_RUN_DAYS * 86400:
+            warnings.append(f"run {name} is {run['status']} but was last checked "
+                            f"{run['checked']}; refresh its status")
+    created = parse_time(fm.get("created"), "%Y-%m-%d")
+    if (fm.get("status") == "planned" and not e.runs and created
+            and (now.date() - created.date()).days > STALE_PLANNED_DAYS):
+        warnings.append(f"planned since {fm['created']} with no runs")
+    refs = [("informed_by", r) for r in fm["informed_by"]]
+    if fm.get("supersedes") is not None:
+        refs.append(("supersedes", fm["supersedes"]))
+    for key, ref in refs:
+        m = REF_RE.fullmatch(ref)
+        if not m:
+            errors.append(f"{key}: malformed reference {ref!r}")
+        elif ref == e.id:
+            errors.append(f"{key}: experiment refers to itself")
+        elif not resolve_ref(ref, e.path.parent):
+            (warnings if m["repo"] else errors).append(f"{key}: cannot resolve {ref}")
+    warnings += [f"unknown key: {k}" for k in fm if k not in TOP_KEYS]
+    return errors, warnings
+
+
+def cmd_check(args, root, now):
+    exps, errors = load_all(root)
+    warnings, seen = [], {}
+    for e in exps:
+        errs, warns = validate(e, now)
+        if e.id in seen:
+            errs.append(f"duplicate id {e.id} (also in {seen[e.id]})")
+        elif e.id is not None:
+            seen[e.id] = e.path.name
+        errors += [f"{e.path.name}: {m}" for m in errs]
+        warnings += [f"{e.path.name}: {m}" for m in warns]
+    for m in errors:
+        print(f"error: {m}")
+    for m in warnings:
+        print(f"warning: {m}")
+    if errors:
+        print(f"{len(errors)} errors, {len(warnings)} warnings")
+        return 1
+    print(f"ok: {len(exps)} experiments" + (f", {len(warnings)} warnings" if warnings else ""))
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", type=Path, help="experiments directory "
@@ -687,6 +783,9 @@ def build_parser():
     p.add_argument("--host", required=True,
                    help="cluster the sacct output came from (SLURM ids are per cluster)")
     p.set_defaults(func=cmd_sacct)
+
+    p = sub.add_parser("check", parents=[common], help="validate all experiment files")
+    p.set_defaults(func=cmd_check)
     return parser
 
 
