@@ -43,7 +43,8 @@ class BackfillCase(LabbookCase):
                 "headline": "1.2x at 512", "hypothesis": "Throughput scales beyond 256",
                 "code": "proj@abc1234", "date": "2026-03-02",
                 "source": ["commit:abc1234", "file:docs/bench.md"],
-                "summary": "Ran 256 vs 512; 512 was 1.2x faster."}
+                "why": "Is 512 faster than 256?", "setup": "bench.py at 256 and 512",
+                "results": "512 was 1.2x faster.", "conclusion": "Use 512."}
         opts.update(over)
         args = ["new", slug, "--backfilled"]
         for key, value in opts.items():
@@ -60,15 +61,15 @@ class NewBackfilledTest(BackfillCase):
     def test_writes_flagged_entry(self):
         code, out, _ = self.new()
         self.assertEqual(code, 0)
-        self.assertIn(str(self.path), out)
+        self.assertEqual(out.strip(), f"created {self.path} (backfilled, 2 sources)")
         e = self.load()
         self.assertEqual(e.fm["backfilled"], "2026-11-04")
         self.assertEqual(e.fm["created"], "2026-03-02")
         self.assertEqual(e.sources, ["commit:abc1234", "file:docs/bench.md"])
         self.assertEqual((e.status, e.fm["verdict"], e.fm["code"]), ("done", "confirmed", "proj@abc1234"))
-        self.assertIn("## Reconstructed from sources", e.body)
-        self.assertIn("512 was 1.2x faster", e.body)
-        self.assertNotIn("## Why", e.body)
+        self.assertEqual(re.findall(r"^## .*", e.body, re.M),
+                         ["## Why", "## Setup", "## Results", "## Conclusion"])
+        self.assertIn("## Results\n\n512 was 1.2x faster.\n", e.body)
 
     def test_needs_a_source(self):
         code, _, err = self.new(source=None)
@@ -95,6 +96,46 @@ class NewBackfilledTest(BackfillCase):
         self.assertNotIn("sources", text)
 
 
+class SourceAndSectionTest(BackfillCase):
+    def test_source_add_appends_without_duplicates(self):
+        self.new()
+        code, out, _ = self.cli("source", "add", "2026-03-02-bench-512",
+                                "file:docs/bench.md", "issue:g/p!4", "issue:7", "issue:7")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.load().sources,
+                         ["commit:abc1234", "file:docs/bench.md", "issue:g/p!4", "issue:7"])
+        self.assertIn("added 2 of 4", out)
+        self.assertEqual(self.cli("check")[0], 0)
+
+    def test_source_add_rejects_bad_ref_and_plain_entries(self):
+        self.new()
+        self.assertIn("bad source", self.cli("source", "add", "2026-03-02-bench-512", "sha:1")[2])
+        self.cli("new", "x", "--title", "t", "--hypothesis", "h", "--confirm", "c", "--refute", "r")
+        self.assertIn("not a backfilled", self.cli("source", "add", "2026-11-04-x", "issue:1")[2])
+
+    def test_section_set_replaces_only_that_section(self):
+        self.new(results=None)
+        code, _, _ = self.cli("section", "set", "2026-03-02-bench-512", "results",
+                              "--text", "512: 40 tok/s\nlinear")
+        self.assertEqual(code, 0)
+        body = self.load().body
+        self.assertIn("## Results\n\n512: 40 tok/s\nlinear\n\n## Conclusion\n\nUse 512.\n", body)
+        self.assertIn("## Why\n\nIs 512 faster than 256?\n", body)
+        self.assertNotIn("Results still", self.cli("check")[1])
+
+    def test_section_set_last_section_and_plain_entry(self):
+        self.new()
+        self.cli("section", "set", "2026-03-02-bench-512", "conclusion", "--text", "New")
+        self.assertTrue(self.load().body.endswith("## Conclusion\n\nNew\n"))
+        self.cli("new", "x", "--title", "t", "--hypothesis", "h", "--confirm", "c", "--refute", "r")
+        self.assertEqual(self.cli("section", "set", "2026-11-04-x", "why", "--text", "T")[0], 0)
+        path = self.root / "2026-11-04-x.md"
+        path.write_text(path.read_text().replace("## Why", "## Background"))
+        code, _, err = self.cli("section", "set", "2026-11-04-x", "why", "--text", "T")
+        self.assertEqual(code, 1)
+        self.assertIn("no '## Why' heading", err)
+
+
 class CheckBackfilledTest(BackfillCase):
     def test_complete_entry_is_clean(self):
         self.new()
@@ -110,7 +151,8 @@ class CheckBackfilledTest(BackfillCase):
 
     def test_status_is_not_required(self):
         self.new(status=None, verdict=None, headline=None, hypothesis=None,
-                 code=None, summary=None, source=["commit:abc1234"])
+                 code=None, why=None, setup=None, results=None,
+                 conclusion=None, source=["commit:abc1234"])
         code, out, _ = self.cli("check")
         self.assertEqual(code, 0)
         self.assertIn("backfilled, incomplete: missing", out)
@@ -126,10 +168,14 @@ class CheckBackfilledTest(BackfillCase):
         self.new(code="bench")
         self.assertIn("code should be <repo>@<commit>", self.cli("check")[1])
 
-    def test_placeholder_warns(self):
-        self.new(summary=None)
-        self.assertIn("Reconstructed from sources still has its template placeholder",
-                      self.cli("check")[1])
+    def test_each_missing_section_warns_by_name(self):
+        self.new(setup=None, conclusion=None)
+        code, out, _ = self.cli("check")
+        self.assertEqual(code, 0)
+        self.assertIn("Setup still has its template placeholder", out)
+        self.assertIn("Conclusion still has its template placeholder", out)
+        self.assertNotIn("Why still", out)
+        self.assertNotIn("Results still", out)
 
     def test_malformed_source_is_an_error(self):
         self.new()
