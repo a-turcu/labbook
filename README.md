@@ -104,9 +104,12 @@ runs:
 
 Backfilled experiments (see [Backfilling](#backfilling)) add `backfilled`
 (the date of the backfill) and `sources` (a list of `commit:`, `file:`,
-`issue:` and `wiki:` refs) to the front matter, and have one **Reconstructed
-from sources** section instead of the four above. Their hypothesis and
-criteria were not fixed up front.
+`issue:` and `wiki:` refs) to the front matter. Their four sections hold what
+the sources show, or an italic "Not found in the sources" placeholder (which
+`check` warns about, section by section). Their hypothesis and criteria were
+not fixed up front. Refs to another GitLab project use `!` because `#` is not
+allowed in front-matter lists: `issue:<group/project>!<iid>`,
+`wiki:<group/project>!<slug>`.
 
 Links are forward only: `informed_by` names parents, and `led_to` is computed.
 References to another repo (a submodule or sibling checkout) use `<repo>:<id>`.
@@ -124,7 +127,9 @@ Every command accepts `--root <dir>` after the command name, e.g.
 |---|---|
 | `init` | create `docs/experiments/` and install or refresh the `AGENTS.md` block |
 | `new <slug> --title --hypothesis --confirm --refute [--decision] [--author] [--informed-by ID ...]` | open an experiment (`status: planned`) and print its path |
-| `new <slug> --backfilled --title --source REF ... [--date] [--status] [--verdict] [--headline] [--hypothesis] [--code REPO@COMMIT] [--summary]` | record an experiment reconstructed from history (flagged `backfilled`; `check` warns until the essentials are set) |
+| `new <slug> --backfilled --title --source REF ... [--date] [--status] [--verdict] [--headline] [--hypothesis] [--code REPO@COMMIT] [--why T] [--setup T] [--results T] [--conclusion T]` | record an experiment reconstructed from history (flagged `backfilled`; prints `created <path> (backfilled, N sources)`; `check` warns until the essentials and sections are set) |
+| `source add <id> <ref> ...` | add refs to a backfilled experiment's `sources` (validated, no duplicates) |
+| `section set <id> <why\|setup\|results\|conclusion> --text T` | replace the text of one body section |
 | `run add <id> <run> [--host] [--slurm] [--where] [--status] [--note]` | record a run (default `queued`; `--host` is required with `--slurm`); moves `planned` to `running` |
 | `run set <id> <run> --status <s> [--host] [--slurm] [--where] [--note]` | update a run and its `checked` time |
 | `set <id> key=value ...` | set top-level fields (`status`, `verdict`, `closed`, `headline`, `code`, ...) |
@@ -134,7 +139,7 @@ Every command accepts `--root <dir>` after the command name, e.g.
 | `check` | validate all files; warns about stale runs and leftover body placeholders |
 | `index [--recurse]` | write `INDEX.md` (active experiments, table, graph) |
 | `graph [--recurse]` | print a Mermaid graph of `informed_by` links |
-| `scan [--max-commits N] [--max-file N]` | print a digest of commits, tracked `.md` files and, through `glab`, GitLab issues and wiki pages |
+| `scan [--max-commits N] [--max-file N] [--gitlab-host H] [--from URL ...] [--out FILE]` | print a "Sources status" block, then a digest of commits, tracked `.md` files (long ones get a heading outline) and, through `glab`, GitLab issues (with comments) and wiki pages. The host comes from the `origin` remote (or `--gitlab-host`); `--from` adds an issue, work item, wiki or project URL on any project; `--out` writes the digest to a file and prints only the status |
 
 `--recurse` also reads `docs/experiments/` in the repo's git submodules.
 
@@ -150,12 +155,19 @@ ssh snellius sacct -X -n -P -o JobID,State -j 27707662,27707663 | python3 exp.py
 In a repo that already has experimental history, ask your agent to backfill
 (or type `/labbook-backfill`). It runs `exp.py scan`, proposes a numbered list
 of candidate experiments, and asks you to keep, merge or drop each. For the
-kept ones it fills what the sources say and asks you for the rest. Entries are
-flagged `backfilled` and list their `sources` (`commit:<sha>`, `file:<path>`,
-`issue:<n>`, `wiki:<slug>`); `exp.py check` warns until title, status,
-verdict, headline, hypothesis and `code` (`<repo>@<commit>`) are set. GitLab
-issues and wiki need `glab` installed and authenticated; otherwise they are
-skipped.
+kept ones it fills the Why, Setup, Results and Conclusion sections from the
+sources and asks you for the rest. Entries are flagged `backfilled` and list
+their `sources` (`commit:<sha>`, `file:<path>`, `issue:<n>`, `wiki:<slug>`, or
+`issue:<group/project>!<n>` for other projects); `exp.py check` warns until
+title, status, verdict, headline, hypothesis and `code` (`<repo>@<commit>`)
+are set, and for each section still holding its placeholder.
+
+GitLab issues and wiki need `glab` logged in to the host of your `origin`
+remote (`glab auth login --hostname <host>`); `scan` never falls back to
+gitlab.com and says in its "Sources status" block what could not be read. The
+agent asks for other issue or wiki URLs (any project) and passes them with
+`--from`. Enrich an existing entry with `exp.py source add` and
+`exp.py section set`.
 
 ## Editing files directly
 
