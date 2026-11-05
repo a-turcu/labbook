@@ -93,3 +93,48 @@ class NewBackfilledTest(BackfillCase):
         text = (self.root / "2026-11-04-x.md").read_text()
         self.assertNotIn("backfilled", text)
         self.assertNotIn("sources", text)
+
+
+class CheckBackfilledTest(BackfillCase):
+    def test_complete_entry_is_clean(self):
+        self.new()
+        code, out, _ = self.cli("check")
+        self.assertEqual(code, 0)
+        self.assertNotIn("warning", out)
+
+    def test_incomplete_entry_warns_but_passes(self):
+        self.new(headline=None, hypothesis=None)
+        code, out, _ = self.cli("check")
+        self.assertEqual(code, 0)
+        self.assertIn("backfilled, incomplete: missing headline, hypothesis", out)
+
+    def test_abandoned_needs_no_verdict(self):
+        self.new(status="abandoned", verdict=None)
+        self.assertNotIn("incomplete", self.cli("check")[1])
+
+    def test_bad_code_warns(self):
+        self.new(code="bench")
+        self.assertIn("code should be <repo>@<commit>", self.cli("check")[1])
+
+    def test_placeholder_warns(self):
+        self.new(summary=None)
+        self.assertIn("Reconstructed from sources still has its template placeholder",
+                      self.cli("check")[1])
+
+    def test_malformed_source_is_an_error(self):
+        self.new()
+        self.path.write_text(self.path.read_text().replace("commit:abc1234", "sha:abc1234"))
+        code, out, _ = self.cli("check")
+        self.assertEqual(code, 1)
+        self.assertIn("malformed source 'sha:abc1234'", out)
+
+    def test_backfilled_without_sources_is_an_error(self):
+        self.new()
+        text = self.path.read_text().replace("sources: [commit:abc1234, file:docs/bench.md]", "sources:")
+        self.path.write_text(text)
+        self.assertIn("backfilled experiment has no sources", self.cli("check")[1])
+
+    def test_set_done_without_closed(self):
+        self.new(status="planned", verdict=None, headline=None)
+        code, _, err = self.cli("set", "2026-03-02-bench-512", "status=done")
+        self.assertEqual((code, err), (0, ""))

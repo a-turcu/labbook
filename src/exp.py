@@ -672,7 +672,7 @@ def cmd_set(args, root, now):
         fm[key] = value
     if fm.get("status") is None:
         raise LabbookError(f"{e.id} has no status; include status=<{'|'.join(STATUSES)}>")
-    if fm["status"] == "done":
+    if fm["status"] == "done" and not e.backfilled:
         missing = [k for k in ("verdict", "closed", "headline") if fm.get(k) is None]
         if missing:
             raise LabbookError(f"status=done requires {', '.join(missing)}")
@@ -765,13 +765,28 @@ def field_error(key, value):
 def validate(e, now):
     """Return (errors, warnings) for one experiment."""
     fm, errors, warnings = e.fm, [], []
-    required = ["id", "title", "status", "created", "author", "hypothesis"]
-    if fm.get("status") == "done":
-        required += ["verdict", "closed", "headline"]
+    backfilled = e.backfilled
+    required = ["id", "title", "status", "created", "author"]
+    if not backfilled:
+        required.append("hypothesis")
+        if fm.get("status") == "done":
+            required += ["verdict", "closed", "headline"]
     missing = [k for k in required if fm.get(k) is None]
-    missing += [f"criteria.{k}" for k in CRITERIA_KEYS if fm["criteria"].get(k) is None]
+    if not backfilled:
+        missing += [f"criteria.{k}" for k in CRITERIA_KEYS if fm["criteria"].get(k) is None]
     if missing:
         errors.append(f"missing required fields: {', '.join(missing)}")
+    if backfilled and not e.sources:
+        errors.append("backfilled experiment has no sources")
+    errors += [f"malformed source {s!r}: expected commit:<sha>, file:<path>, issue:<number> "
+               f"or wiki:<slug>" for s in e.sources if not SOURCE_RE.fullmatch(s)]
+    if backfilled:
+        gaps = [k for k in BACKFILL_ESSENTIALS if not fm.get(k)
+                and not (k == "verdict" and fm.get("status") == "abandoned")]
+        if gaps:
+            warnings.append(f"backfilled, incomplete: missing {', '.join(gaps)}")
+        if fm.get("code") and not CODE_RE.fullmatch(fm["code"]):
+            warnings.append(f"code should be <repo>@<commit>, got {fm['code']!r}")
     if e.id is not None:
         if not ID_RE.fullmatch(e.id):
             errors.append(f"malformed id {e.id!r}: expected YYYY-MM-DD-<slug>")
@@ -808,9 +823,13 @@ def validate(e, now):
         elif err:
             (errors if err[1] else warnings).append(f"{key}: {err[0]}")
     body_lines = e.body.splitlines()
-    for section in PLACEHOLDER_SECTIONS.get(fm.get("status"), ("Why",)):
-        if PLACEHOLDERS[section] in body_lines:
-            warnings.append(f"{section} still has its template placeholder")
+    if backfilled:
+        if BACKFILL_PLACEHOLDER in body_lines:
+            warnings.append("Reconstructed from sources still has its template placeholder")
+    else:
+        for section in PLACEHOLDER_SECTIONS.get(fm.get("status"), ("Why",)):
+            if PLACEHOLDERS[section] in body_lines:
+                warnings.append(f"{section} still has its template placeholder")
     warnings += [f"unknown key: {k}" for k in fm if k not in TOP_KEYS]
     return errors, warnings
 
