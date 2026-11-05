@@ -1025,10 +1025,56 @@ def scan_files(project, limit):
         items.append((f"file:{name}", f"{len(text)} chars", _clip(text, limit)))
     return items
 
+GLAB_PAGE = 100
+GLAB_PAGES = 5
+
+def glab_api(project, path):
+    """Return the parsed JSON of `glab api <path>` run inside project.
+
+    glab resolves `:fullpath` and the host from the repo's git remote.
+    """
+    try:
+        r = subprocess.run(["glab", "api", path], cwd=project, capture_output=True,
+                           text=True, timeout=60)
+    except FileNotFoundError:
+        raise LabbookError("glab is not installed") from None
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LabbookError(f"glab failed: {e}") from None
+    if r.returncode:
+        lines = (r.stderr or r.stdout).strip().splitlines()
+        raise LabbookError("glab api failed: " + (lines[0] if lines else f"exit {r.returncode}"))
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise LabbookError("glab api returned invalid JSON") from None
+
+def scan_issues(project, limit):
+    issues = []
+    for page in range(1, GLAB_PAGES + 1):
+        data = glab_api(project, "projects/:fullpath/issues?state=all&order_by=created_at"
+                                 f"&sort=asc&per_page={GLAB_PAGE}&page={page}")
+        issues += data
+        if len(data) < GLAB_PAGE:
+            break
+    items = []
+    for i in issues:
+        labels = ", ".join(i.get("labels") or []) or "-"
+        meta = (f"{i['state']} | created {i['created_at'][:10]} | "
+                f"closed {(i.get('closed_at') or '-')[:10]} | labels: {labels} | {i['title']}")
+        items.append((f"issue:{i['iid']}", meta, _clip(i.get("description") or "", limit)))
+    return items
+
+def scan_wiki(project, limit):
+    pages = glab_api(project, "projects/:fullpath/wikis?with_content=1")
+    return [(f"wiki:{p['slug']}", p["title"], _clip(p.get("content") or "", limit))
+            for p in pages]
+
 def cmd_scan(args, root, now):
     project = project_dir(root)
     sections = [("commits", lambda: scan_commits(project, args.max_commits)),
-                ("files", lambda: scan_files(project, args.max_file))]
+                ("files", lambda: scan_files(project, args.max_file)),
+                ("issues", lambda: scan_issues(project, args.max_file)),
+                ("wiki", lambda: scan_wiki(project, args.max_file))]
     for name, fetch in sections:
         try:
             items = fetch()

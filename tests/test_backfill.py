@@ -180,8 +180,10 @@ class ScanTest(LabbookCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", subject, *(["-m", body] if body else []))
 
-    def scan(self, *args):
-        return self.cli("scan", *args)
+    def scan(self, *args, glab=None):
+        glab = glab or mock.Mock(side_effect=exp.LabbookError("glab is not installed"))
+        with mock.patch.object(exp, "glab_api", glab):
+            return self.cli("scan", *args)
 
     def test_commits_newest_first_without_notebook_commits(self):
         code, out, _ = self.scan()
@@ -211,3 +213,41 @@ class ScanTest(LabbookCase):
         self.git("init", "-q")
         out = self.scan()[1]
         self.assertIn("## commits: skipped (", out)
+
+    def test_gitlab_unavailable_is_reported_not_fatal(self):
+        code, out, _ = self.scan()
+        self.assertEqual(code, 0)
+        self.assertIn("## issues: skipped (glab is not installed)", out)
+        self.assertIn("## wiki: skipped (glab is not installed)", out)
+
+    def test_gitlab_items(self):
+        def fake(project, path):
+            if "issues" in path:
+                return [{"iid": 7, "title": "Try 512", "state": "closed", "labels": ["perf"],
+                         "created_at": "2026-03-01T10:00:00Z", "closed_at": "2026-03-05T10:00:00Z",
+                         "description": "Does 512 help?"}]
+            return [{"slug": "bench/results", "title": "Results", "content": "512 wins"}]
+        out = self.scan(glab=fake)[1]
+        self.assertIn("## issues (1)", out)
+        self.assertIn("=== issue:7 ===\nclosed | created 2026-03-01 | closed 2026-03-05 "
+                      "| labels: perf | Try 512\nDoes 512 help?", out)
+        self.assertIn("=== wiki:bench/results ===\nResults\n512 wins", out)
+
+
+class GlabApiTest(LabbookCase):
+    def run_glab(self, **kw):
+        with mock.patch.object(exp.subprocess, "run", **kw):
+            return exp.glab_api(self.project, "projects/:fullpath/issues")
+
+    def test_missing_binary(self):
+        with self.assertRaisesRegex(exp.LabbookError, "glab is not installed"):
+            self.run_glab(side_effect=FileNotFoundError)
+
+    def test_failure_reports_first_line(self):
+        done = subprocess.CompletedProcess([], 1, stdout="", stderr="401 Unauthorized\nmore")
+        with self.assertRaisesRegex(exp.LabbookError, "glab api failed: 401 Unauthorized"):
+            self.run_glab(return_value=done)
+
+    def test_returns_parsed_json(self):
+        done = subprocess.CompletedProcess([], 0, stdout='[{"iid": 1}]', stderr="")
+        self.assertEqual(self.run_glab(return_value=done), [{"iid": 1}])
