@@ -21,7 +21,11 @@ RUN_STATUSES = ("queued", "running", "completed", "failed", "cancelled", "timeou
 ACTIVE_RUN = ("queued", "running")
 TOP_KEYS = ("id", "title", "status", "verdict", "created", "closed", "author",
             "decision", "hypothesis", "criteria", "informed_by", "supersedes",
-            "code", "headline", "runs")
+            "code", "headline", "backfilled", "sources", "runs")
+BACKFILL_KEYS = ("backfilled", "sources")
+BACKFILL_ESSENTIALS = ("title", "status", "verdict", "headline", "hypothesis", "code")
+SOURCE_RE = re.compile(r"(?:commit|file|issue|wiki):[^\s,\[\]#]+")
+CODE_RE = re.compile(r"[A-Za-z0-9_.-]+@[0-9a-f]{7,40}")
 CRITERIA_KEYS = ("confirm", "refute")
 RUN_KEYS = ("host", "slurm", "where", "status", "submitted", "checked", "note")
 SETTABLE = ("title", "status", "verdict", "closed", "author", "decision",
@@ -308,7 +312,8 @@ BODY_TEMPLATE = "".join(f"\n## {section}\n\n{line}\n"
 # ----------------------------------------------------------------------- model
 
 
-SCALAR_TOP_KEYS = tuple(k for k in TOP_KEYS if k not in ("criteria", "informed_by", "runs"))
+SCALAR_TOP_KEYS = tuple(k for k in TOP_KEYS
+                        if k not in ("criteria", "informed_by", "sources", "runs"))
 
 class Experiment:
     home = None  # for submodule experiments loaded by collect: the umbrella repo name
@@ -326,6 +331,8 @@ class Experiment:
             fm = normalise(parse_front_matter(fm_text))
             if not isinstance(fm["criteria"], dict) or not isinstance(fm["informed_by"], list):
                 raise FormatError("criteria must be a map and informed_by a list")
+            if fm.get("sources") is not None and not isinstance(fm["sources"], list):
+                raise FormatError("sources must be a list")
             if not isinstance(fm["runs"], dict) or not all(
                     isinstance(r, dict) for r in fm["runs"].values()):
                 raise FormatError("runs must be a map of maps")
@@ -364,6 +371,14 @@ class Experiment:
     @property
     def runs(self):
         return self.fm["runs"]
+
+    @property
+    def backfilled(self):
+        return self.fm.get("backfilled") is not None
+
+    @property
+    def sources(self):
+        return self.fm.get("sources") or []
 
 def iter_files(root):
     return sorted(p for p in Path(root).glob("*.md") if p.name not in ("README.md", "INDEX.md"))
