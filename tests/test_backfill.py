@@ -384,6 +384,15 @@ class ScanGitlabTest(ScanBase):
         out = self.scan(glab=fake_gitlab([ISSUE], {7: NOTES}))[1]
         self.assertIn("GitLab issues: 1 found on gitlab.example.com (project team/proj", out)
 
+    def test_odd_issue_shapes_become_status_lines_not_tracebacks(self):
+        glab = fake_gitlab([{"iid": 7, "title": "no state"}])
+        code, out, _ = self.scan(glab=glab)
+        self.assertEqual(code, 0)
+        self.assertIn("GitLab issues: unavailable - glab api returned unexpected data", out)
+        code, out, _ = self.scan("--from", "https://gitlab.example.com/team/proj/-/issues/7", glab=glab)
+        self.assertEqual(code, 0)
+        self.assertIn("issues/7: unavailable", out)
+
     def test_non_list_glab_output_is_reported(self):
         def fake(project, path, host=None):
             return {"path": "x"} if "/issues" in path or "/wikis" in path else {"id": 1}
@@ -432,6 +441,25 @@ class GlabApiTest(LabbookCase):
         with self.assertRaises(exp.GlabError) as c:
             self.run_glab(return_value=done)
         self.assertEqual(c.exception.kind, "notfound")
+
+    def test_http_error_with_exit_zero_is_an_error(self):
+        for code, err, kind in [(404, "glab: 404 Project Not Found (HTTP 404)", "notfound"),
+                                (401, "glab: 401 Unauthorized (HTTP 401)", "auth"),
+                                (403, "glab: 403 Forbidden (HTTP 403)", "auth")]:
+            done = subprocess.CompletedProcess([], 0, stdout='{"message":"x"}', stderr=err)
+            with self.assertRaises(exp.GlabError) as c:
+                self.run_glab(return_value=done)
+            self.assertEqual(c.exception.kind, kind)
+
+    def test_message_only_json_is_an_error(self):
+        done = subprocess.CompletedProcess([], 0, stdout='{"message":"404 Project Not Found"}', stderr="")
+        with self.assertRaises(exp.GlabError) as c:
+            self.run_glab(return_value=done)
+        self.assertEqual(c.exception.kind, "notfound")
+        done = subprocess.CompletedProcess([], 0, stdout='{"error":"invalid_token"}', stderr="")
+        with self.assertRaises(exp.GlabError) as c:
+            self.run_glab(return_value=done)
+        self.assertEqual(c.exception.kind, "auth")
 
     def test_returns_parsed_json_and_passes_hostname(self):
         done = subprocess.CompletedProcess([], 0, stdout='[{"iid": 1}]', stderr="")

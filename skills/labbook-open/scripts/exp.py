@@ -1107,16 +1107,27 @@ def glab_api(project, path, host=None):
         raise GlabError("missing", "glab is not installed") from None
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GlabError("other", f"glab failed: {e}") from None
-    if r.returncode:
+    http = re.search(r"HTTP (\d{3})", r.stderr)
+    if r.returncode or (http and int(http.group(1)) >= 400):
         text = f"{r.stderr}\n{r.stdout}"
         lines = (r.stderr or r.stdout).strip().splitlines()
-        kind = ("notfound" if "404" in text else "auth" if re.search(
-            r"401|no token|not logged|log in|authenticat", text, re.I) else "other")
-        raise GlabError(kind, "glab api failed: " + (lines[0] if lines else f"exit {r.returncode}"))
+        raise GlabError(_glab_kind(text), "glab api failed: " + (
+            lines[0] if lines else f"exit {r.returncode}"))
     try:
-        return json.loads(r.stdout)
+        data = json.loads(r.stdout)
     except ValueError:
         raise GlabError("other", "glab api returned invalid JSON") from None
+    if isinstance(data, dict) and len(data) == 1 and next(iter(data)) in ("message", "error"):
+        text = str(next(iter(data.values())))
+        raise GlabError(_glab_kind(text), f"glab api failed: {text}")
+    return data
+
+def _glab_kind(text):
+    if re.search(r"\b404\b", text):
+        return "notfound"
+    if re.search(r"\b40[13]\b|no token|not logged|log in|authenticat|invalid_token", text, re.I):
+        return "auth"
+    return "other"
 
 def parse_remote(url):
     """Return (host, project path) from an ssh or https git remote URL."""
@@ -1209,7 +1220,11 @@ def scan_wiki(project, host, proj, limit, prefix=""):
     return [(f"wiki:{prefix}{p['slug']}", p["title"], _clip(p.get("content") or "", limit))
             for p in pages]
 
+UNEXPECTED = (KeyError, TypeError, AttributeError, ValueError)
+
 def _unavailable(e, host, what):
+    if isinstance(e, UNEXPECTED):
+        return "glab api returned unexpected data"
     if not isinstance(e, GlabError):
         return str(e)
     login = f"glab auth login --hostname {host}"
@@ -1254,13 +1269,13 @@ def _scan_gitlab(project, args, status, blocks):
                       + (f", {fetched} with comments read" if fetched else "") + ")"
                       + _skipped(skipped))
         blocks.append(("issues", kept))
-    except LabbookError as e:
+    except (LabbookError, *UNEXPECTED) as e:
         status.append(f"GitLab issues: unavailable - {_unavailable(e, host, 'issues')}")
     try:
         kept, skipped = _keep(scan_wiki(project, host, proj, args.max_file))
         status.append(f"GitLab wiki: {len(kept)} pages found {where})" + _skipped(skipped))
         blocks.append(("wiki", kept))
-    except LabbookError as e:
+    except (LabbookError, *UNEXPECTED) as e:
         if isinstance(e, GlabError) and e.kind == "notfound":
             status.append(f"GitLab wiki: 0 pages found {where}; wiki not enabled)")
         else:
@@ -1291,7 +1306,7 @@ def _scan_external(project, args, home, status, blocks):
                 items += found + pages
                 status.append(f"{label}: read {len(found)} issues and {len(pages)} wiki pages "
                               f"of {proj}")
-        except LabbookError as e:
+        except (LabbookError, *UNEXPECTED) as e:
             status.append(f"{label}: unavailable - {_unavailable(e, host, 'it')}")
     if items:
         blocks.append(("external", _keep(items)[0]))
