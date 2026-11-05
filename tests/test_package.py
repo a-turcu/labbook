@@ -21,7 +21,8 @@ def front_matter(path):
 class PackageTest(unittest.TestCase):
     def test_expected_skills(self):
         names = [p.name for p in skill_dirs()]
-        self.assertEqual(names, ["labbook-close", "labbook-open", "labbook-recall"])
+        self.assertEqual(names, ["labbook-backfill", "labbook-close", "labbook-open",
+                                 "labbook-recall"])
 
     def test_copies_identical(self):
         src = (REPO / "src" / "exp.py").read_bytes()

@@ -7,7 +7,7 @@ description: Open a new experiment in the lab notebook (docs/experiments/). Use 
 
 The new entry is a **pre-registration**: hypothesis and confirm/refute criteria are fixed now, before any result exists, so `labbook-close` can later judge the outcome against them.
 
-1. **Notebook.** If `docs/experiments/` is missing, ask the user whether to create it, then run `EXP init` and commit (`labbook: init`). Done when `docs/experiments/` exists in git.
+1. **Notebook.** If `docs/experiments/` is missing, ask the user whether to create it, then run `EXP init` and commit (`labbook: init`). Done when `docs/experiments/` exists in git. When the notebook was just created and the repo has history, offer `labbook-backfill`.
 2. **Overlap check.** Run `EXP list --recurse` and grep `docs/experiments/` for the component, config and hypothesis at hand. Report each related experiment with its id, status and headline, and ask whether to proceed, extend one of them, or stop. Done when the user has chosen, or you have reported that nothing related exists.
 3. **Fill the gaps.** Take what the conversation already gives and ask only for the rest:
    - title, and a slug (lowercase, digits, dashes);
