@@ -80,7 +80,7 @@ class NewTest(LabbookCase):
         self.assertEqual(e.fm["criteria"], {"confirm": "C", "refute": "R"})
         self.assertEqual(e.fm["informed_by"], [])
         self.assertEqual(e.runs, {})
-        self.assertEqual(list(e.fm), list(exp.TOP_KEYS))
+        self.assertEqual(list(e.fm), [k for k in exp.TOP_KEYS if k not in exp.BACKFILL_KEYS])
         sections = [line for line in e.body.splitlines() if line.startswith("## ")]
         self.assertEqual(sections, ["## Why", "## Setup", "## Results", "## Conclusion"])
 

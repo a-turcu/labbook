@@ -309,6 +309,11 @@ PLACEHOLDER_SECTIONS = {"done": ("Why", "Setup", "Results", "Conclusion"),
 BODY_TEMPLATE = "".join(f"\n## {section}\n\n{line}\n"
                         for section, line in PLACEHOLDERS.items())
 
+BACKFILL_PLACEHOLDER = "_What the sources show: the question, what was run, the outcome. Cite sources._"
+
+def backfill_body(summary):
+    return f"\n## Reconstructed from sources\n\n{summary or BACKFILL_PLACEHOLDER}\n"
+
 # ----------------------------------------------------------------------- model
 
 
@@ -549,25 +554,56 @@ def cmd_init(args, root, now):
     agents.write_text(agents_text, encoding="utf-8")
     print(f"{action} {agents}")
 
+BACKFILL_ONLY = ("status", "verdict", "headline", "code", "date", "source", "summary")
+
+def _check_backfill_args(args):
+    if not opt(args.title):
+        raise LabbookError("--title cannot be empty")
+    if not args.source:
+        raise LabbookError("--source is required with --backfilled")
+    for ref in args.source:
+        if not SOURCE_RE.fullmatch(ref):
+            raise LabbookError(f"bad source {ref!r}: expected commit:<sha>, file:<path>, "
+                               f"issue:<number> or wiki:<slug>")
+    if args.date and not parse_time(args.date, "%Y-%m-%d"):
+        raise LabbookError(f"--date must be a date YYYY-MM-DD, got {args.date!r}")
+    for key in ("status", "verdict"):
+        err = field_error(key, opt(getattr(args, key)))
+        if err:
+            raise LabbookError(err)
+
 def cmd_new(args, root, now):
     if not SLUG_RE.fullmatch(args.slug):
         raise LabbookError(f"bad slug {args.slug!r}: use lowercase letters, digits and dashes")
-    for key in ("title", "hypothesis", "confirm", "refute"):
-        if not opt(getattr(args, key)):
-            raise LabbookError(f"--{key} cannot be empty")
+    if args.backfilled:
+        _check_backfill_args(args)
+    else:
+        for key in ("title", "hypothesis", "confirm", "refute"):
+            if not opt(getattr(args, key)):
+                raise LabbookError(f"--{key} cannot be empty")
+        used = [f"--{k}" for k in BACKFILL_ONLY if getattr(args, k)]
+        if used:
+            raise LabbookError(f"{', '.join(used)} only apply with --backfilled")
     for ref in args.informed_by:
         check_ref(root, ref)
-    base = exp_id = f"{now:%Y-%m-%d}-{args.slug}"
+    date = (args.backfilled and args.date) or f"{now:%Y-%m-%d}"
+    base = exp_id = f"{date}-{args.slug}"
     n = 2
     while (root / f"{exp_id}.md").exists():
         exp_id, n = f"{base}-{n}", n + 1
-    fm = dict.fromkeys(TOP_KEYS)
-    fm.update(id=exp_id, title=args.title, status="planned", created=f"{now:%Y-%m-%d}",
+    fm = dict.fromkeys(k for k in TOP_KEYS if k not in BACKFILL_KEYS)
+    fm.update(id=exp_id, title=args.title, status="planned", created=date,
               author=opt(args.author) or git_user(), decision=opt(args.decision),
-              hypothesis=args.hypothesis,
-              criteria={"confirm": args.confirm, "refute": args.refute},
-              informed_by=list(args.informed_by), runs={})
-    e = Experiment(root / f"{exp_id}.md", fm, BODY_TEMPLATE)
+              hypothesis=opt(args.hypothesis), informed_by=list(args.informed_by), runs={})
+    criteria = {"confirm": opt(args.confirm), "refute": opt(args.refute)}
+    fm["criteria"] = {k: v for k, v in criteria.items() if v}
+    body = BODY_TEMPLATE
+    if args.backfilled:
+        fm.update(status=opt(args.status), verdict=opt(args.verdict),
+                  headline=opt(args.headline), code=opt(args.code),
+                  backfilled=f"{now:%Y-%m-%d}", sources=list(args.source))
+        body = backfill_body(opt(args.summary))
+    e = Experiment(root / f"{exp_id}.md", fm, body)
     e.save()
     print(e.path)
 
@@ -938,12 +974,23 @@ def build_parser():
     p = sub.add_parser("new", parents=[common], help="open a new experiment")
     p.add_argument("slug")
     p.add_argument("--title", required=True)
-    p.add_argument("--hypothesis", required=True)
-    p.add_argument("--confirm", required=True, help="criterion that confirms the hypothesis")
-    p.add_argument("--refute", required=True, help="criterion that refutes the hypothesis")
+    p.add_argument("--hypothesis")
+    p.add_argument("--confirm", help="criterion that confirms the hypothesis")
+    p.add_argument("--refute", help="criterion that refutes the hypothesis")
     p.add_argument("--decision")
     p.add_argument("--author")
     p.add_argument("--informed-by", nargs="+", action="extend", default=[], metavar="ID")
+    p.add_argument("--backfilled", action="store_true",
+                   help="record an experiment reconstructed from repo history")
+    p.add_argument("--status", help="with --backfilled")
+    p.add_argument("--verdict", help="with --backfilled")
+    p.add_argument("--headline", help="with --backfilled")
+    p.add_argument("--code", metavar="REPO@COMMIT", help="with --backfilled")
+    p.add_argument("--date", metavar="YYYY-MM-DD",
+                   help="with --backfilled: when the experiment ran (id prefix and created)")
+    p.add_argument("--source", action="append", metavar="REF",
+                   help="with --backfilled: commit:<sha>, file:<path>, issue:<n> or wiki:<slug>; repeatable")
+    p.add_argument("--summary", help="with --backfilled: text for the body")
     p.set_defaults(func=cmd_new)
 
     run = sub.add_parser("run", help="record or update a run").add_subparsers(

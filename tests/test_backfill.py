@@ -30,3 +30,66 @@ class SchemaTest(LabbookCase):
         e = exp.Experiment.load(path)
         self.assertFalse(e.backfilled)
         self.assertEqual(e.sources, [])
+
+
+class BackfillCase(LabbookCase):
+    def setUp(self):
+        super().setUp()
+        self.root.mkdir(parents=True)
+        self.path = self.root / "2026-03-02-bench-512.md"
+
+    def new(self, slug="bench-512", **over):
+        opts = {"title": "Bench 512", "status": "done", "verdict": "confirmed",
+                "headline": "1.2x at 512", "hypothesis": "Throughput scales beyond 256",
+                "code": "proj@abc1234", "date": "2026-03-02",
+                "source": ["commit:abc1234", "file:docs/bench.md"],
+                "summary": "Ran 256 vs 512; 512 was 1.2x faster."}
+        opts.update(over)
+        args = ["new", slug, "--backfilled"]
+        for key, value in opts.items():
+            for item in value if isinstance(value, list) else [value]:
+                if item is not None:
+                    args += [f"--{key}", item]
+        return self.cli(*args)
+
+    def load(self):
+        return exp.Experiment.load(self.path)
+
+
+class NewBackfilledTest(BackfillCase):
+    def test_writes_flagged_entry(self):
+        code, out, _ = self.new()
+        self.assertEqual(code, 0)
+        self.assertIn(str(self.path), out)
+        e = self.load()
+        self.assertEqual(e.fm["backfilled"], "2026-11-04")
+        self.assertEqual(e.fm["created"], "2026-03-02")
+        self.assertEqual(e.sources, ["commit:abc1234", "file:docs/bench.md"])
+        self.assertEqual((e.status, e.fm["verdict"], e.fm["code"]), ("done", "confirmed", "proj@abc1234"))
+        self.assertIn("## Reconstructed from sources", e.body)
+        self.assertIn("512 was 1.2x faster", e.body)
+        self.assertNotIn("## Why", e.body)
+
+    def test_needs_a_source(self):
+        code, _, err = self.new(source=None)
+        self.assertEqual(code, 1)
+        self.assertIn("--source", err)
+
+    def test_rejects_malformed_source_and_status(self):
+        self.assertIn("bad source", self.new(source=["sha:abc"])[2])
+        self.assertIn("invalid status", self.new(status="finished")[2])
+
+    def test_prereg_rules_unchanged_without_flag(self):
+        code, _, err = self.cli("new", "x", "--title", "t")
+        self.assertEqual(code, 1)
+        self.assertIn("--hypothesis", err)
+        code, _, err = self.cli("new", "x", "--title", "t", "--hypothesis", "h",
+                                "--confirm", "c", "--refute", "r", "--headline", "h")
+        self.assertEqual(code, 1)
+        self.assertIn("--backfilled", err)
+
+    def test_plain_new_writes_no_backfill_keys(self):
+        self.cli("new", "x", "--title", "t", "--hypothesis", "h", "--confirm", "c", "--refute", "r")
+        text = (self.root / "2026-11-04-x.md").read_text()
+        self.assertNotIn("backfilled", text)
+        self.assertNotIn("sources", text)
