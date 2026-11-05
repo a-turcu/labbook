@@ -154,3 +154,60 @@ class ViewsTest(BackfillCase):
         data = json.loads(self.cli("list", "--json")[1])
         self.assertEqual(data[0]["backfilled"], "2026-11-04")
         self.assertEqual(data[0]["sources"], ["commit:abc1234", "file:docs/bench.md"])
+
+
+class ScanTest(LabbookCase):
+    def setUp(self):
+        super().setUp()
+        self.root.mkdir(parents=True)
+        self.git("init", "-q")
+        (self.project / ".agents" / "skills" / "s").mkdir(parents=True)
+        (self.project / ".agents" / "skills" / "s" / "SKILL.md").write_text("skill")
+        (self.project / "README.md").write_text("# Proj\nBaseline benchmark.\n")
+        self.commit("Add baseline benchmark")
+        (self.project / "docs" / "design.md").write_text("Batch size study.\n" + "x" * 5000)
+        (self.project / "docs" / "my notes.md").write_text("spaces\n")
+        self.commit("Try batch size 512", "1.2x faster than 256")
+        (self.root / "x.md").write_text("exp")
+        self.commit("labbook: open")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.project), "-c", "user.name=T",
+                        "-c", "user.email=t@example.com", *args],
+                       check=True, capture_output=True)
+
+    def commit(self, subject, body=""):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", subject, *(["-m", body] if body else []))
+
+    def scan(self, *args):
+        return self.cli("scan", *args)
+
+    def test_commits_newest_first_without_notebook_commits(self):
+        code, out, _ = self.scan()
+        self.assertEqual(code, 0)
+        self.assertIn("## commits (2)", out)
+        self.assertLess(out.index("Try batch size 512"), out.index("Add baseline benchmark"))
+        self.assertIn("1.2x faster than 256", out)
+        self.assertNotIn("labbook: open", out)
+        self.assertRegex(out, r"=== commit:[0-9a-f]+ ===")
+
+    def test_max_commits(self):
+        self.assertIn("## commits (1)", self.scan("--max-commits", "1")[1])
+
+    def test_files_skip_notebook_dotdirs_and_unrecordable_paths(self):
+        out = self.scan()[1]
+        self.assertIn("## files (2) - 1 skipped", out)
+        self.assertIn("=== file:README.md ===", out)
+        self.assertIn("=== file:docs/design.md ===", out)
+        for hidden in ("docs/experiments", ".agents", "my notes"):
+            self.assertNotIn(hidden, out)
+
+    def test_long_text_is_clipped(self):
+        self.assertIn("[truncated, ", self.scan("--max-file", "100")[1])
+
+    def test_empty_repo_skips_commits(self):
+        shutil.rmtree(self.project / ".git")
+        self.git("init", "-q")
+        out = self.scan()[1]
+        self.assertIn("## commits: skipped (", out)

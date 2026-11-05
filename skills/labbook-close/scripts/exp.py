@@ -978,6 +978,72 @@ def cmd_index(args, root, now):
     print(path)
 
 
+# ------------------------------------------------------------------------ scan
+
+SCAN_MAX_COMMITS = 300
+SCAN_MAX_TEXT = 4000
+SCAN_BODY = 600
+
+
+def _clip(text, limit):
+    text = text.strip()
+    return text if len(text) <= limit else f"{text[:limit]}\n[truncated, {len(text)} chars]"
+
+def _git(project, *args):
+    try:
+        return subprocess.run(["git", "-C", str(project), *args], capture_output=True,
+                              text=True, check=True).stdout
+    except OSError as e:
+        raise LabbookError(f"git failed: {e}") from None
+    except subprocess.CalledProcessError as e:
+        raise LabbookError(f"git {args[0]} failed: {e.stderr.strip()}") from None
+
+def scan_commits(project, limit):
+    out = _git(project, "log", f"-n{limit}", "--date=short",
+               "--format=%x1e%h%x1f%ad%x1f%an%x1f%s%x1f%b",
+               "--", ".", ":(exclude)docs/experiments")
+    items = []
+    for rec in out.split("\x1e")[1:]:
+        sha, date, author, subject, body = rec.split("\x1f", 4)
+        items.append((f"commit:{sha}", f"{date} {author}: {subject}", _clip(body, SCAN_BODY)))
+    return items
+
+def _scan_path_ok(path):
+    *dirs, _ = path.split("/")
+    return not (path.startswith("docs/experiments/")
+                or any(d.startswith(".") or d == "node_modules" for d in dirs))
+
+def scan_files(project, limit):
+    names = sorted(n for n in _git(project, "ls-files", "-z", "*.md").split("\0")
+                   if n and _scan_path_ok(n))
+    items = []
+    for name in names:
+        try:
+            text = (Path(project) / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        items.append((f"file:{name}", f"{len(text)} chars", _clip(text, limit)))
+    return items
+
+def cmd_scan(args, root, now):
+    project = project_dir(root)
+    sections = [("commits", lambda: scan_commits(project, args.max_commits)),
+                ("files", lambda: scan_files(project, args.max_file))]
+    for name, fetch in sections:
+        try:
+            items = fetch()
+        except LabbookError as e:
+            print(f"## {name}: skipped ({e})\n")
+            continue
+        kept = [item for item in items if SOURCE_RE.fullmatch(item[0])]
+        note = (f" - {len(items) - len(kept)} skipped: ref has characters labbook cannot record"
+                if len(kept) < len(items) else "")
+        print(f"## {name} ({len(kept)}){note}")
+        for ref, meta, text in kept:
+            print(f"=== {ref} ===\n{meta}" + (f"\n{text}" if text else ""))
+        print()
+
+
 # ------------------------------------------------------------------------- cli
 
 
@@ -1054,6 +1120,13 @@ def build_parser():
                    help="created, closed or with run activity on or after this date")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("scan", parents=[common], help="print a digest of commits, markdown "
+                       "files, GitLab issues and wiki pages to backfill experiments from")
+    p.add_argument("--max-commits", type=int, default=SCAN_MAX_COMMITS)
+    p.add_argument("--max-file", type=int, default=SCAN_MAX_TEXT,
+                   help="characters kept per file, issue or wiki page")
+    p.set_defaults(func=cmd_scan)
 
     for name, func, help_ in (("index", cmd_index, "write INDEX.md"),
                               ("graph", cmd_graph, "print a Mermaid graph of informed_by")):
