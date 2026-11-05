@@ -894,6 +894,8 @@ def cmd_list(args, root, now):
         return
     for e in exps:
         state = "/".join(x for x in (e.status, e.fm.get("verdict")) if x)
+        if e.backfilled:
+            state = f"{state}, backfilled" if state else "backfilled"
         print(f"{e.ref}  [{state}]  {e.fm.get('title') or ''}")
         for key, value in (("headline", e.fm.get("headline")),
                            ("informed_by", ", ".join(parents(e))),
@@ -964,7 +966,8 @@ def cmd_index(args, root, now):
         title = _cell(e.fm.get("title"))
         if e.ref in superseded and title:
             title = f"~~{title}~~"
-        cells = [_cell(e.fm.get("created")), _cell(e.ref), _cell(e.status),
+        cells = [_cell(e.fm.get("created")), _cell(e.ref),
+                 _cell(e.status) + (" (backfilled)" if e.backfilled else ""),
                  _cell(e.fm.get("verdict")), title, _cell(e.fm.get("headline")),
                  _cell(", ".join(parents(e))), _cell(", ".join(children.get(e.ref, [])))]
         lines.append("| " + " | ".join(cells) + " |")

@@ -138,3 +138,19 @@ class CheckBackfilledTest(BackfillCase):
         self.new(status="planned", verdict=None, headline=None)
         code, _, err = self.cli("set", "2026-03-02-bench-512", "status=done")
         self.assertEqual((code, err), (0, ""))
+
+
+class ViewsTest(BackfillCase):
+    def test_list_and_index_mark_backfilled(self):
+        self.new()
+        _, out, _ = self.cli("list")
+        self.assertIn("[done/confirmed, backfilled]", out)
+        self.cli("index")
+        self.assertIn("| done (backfilled) |", (self.root / "INDEX.md").read_text())
+
+    def test_json_carries_flag_and_sources(self):
+        import json
+        self.new()
+        data = json.loads(self.cli("list", "--json")[1])
+        self.assertEqual(data[0]["backfilled"], "2026-11-04")
+        self.assertEqual(data[0]["sources"], ["commit:abc1234", "file:docs/bench.md"])
