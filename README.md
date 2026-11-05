@@ -3,13 +3,14 @@
 A lab notebook for AI coding agents. Each experiment is one markdown file in
 `docs/experiments/` of your project's git repo, recording why it was run, the
 hypothesis and decision criteria fixed up front, the jobs that ran, and what
-they showed. Three skills let your agent keep it up to date:
+they showed. Four skills let your agent keep it up to date:
 
 | Skill | Use it to |
 |---|---|
 | `labbook-open` | check for overlapping work, then open an experiment with its hypothesis and confirm/refute criteria |
 | `labbook-recall` | record submitted jobs and their status, refresh SLURM jobs, answer "what did we run?" |
 | `labbook-close` | write Setup, Results and Conclusion, and set the verdict |
+| `labbook-backfill` | reconstruct past experiments from commits, markdown files and GitLab issues and wiki |
 
 labbook only records. Designing, implementing and running experiments is left
 to your other skills.
@@ -37,7 +38,7 @@ npx skills add git@gitlab.example.com:your-user/labbook.git --skill '*' -a githu
 
 Update later with `npx skills update`.
 
-The three skills are meant to be installed together; each carries its own copy
+The four skills are meant to be installed together; each carries its own copy
 of `exp.py`.
 
 ## First use
@@ -117,6 +118,7 @@ Every command accepts `--root <dir>` after the command name, e.g.
 |---|---|
 | `init` | create `docs/experiments/` and install or refresh the `AGENTS.md` block |
 | `new <slug> --title --hypothesis --confirm --refute [--decision] [--author] [--informed-by ID ...]` | open an experiment (`status: planned`) and print its path |
+| `new <slug> --backfilled --title --source REF ... [--date] [--status] [--verdict] [--headline] [--hypothesis] [--code REPO@COMMIT] [--summary]` | record an experiment reconstructed from history (flagged `backfilled`; `check` warns until the essentials are set) |
 | `run add <id> <run> [--host] [--slurm] [--where] [--status] [--note]` | record a run (default `queued`; `--host` is required with `--slurm`); moves `planned` to `running` |
 | `run set <id> <run> --status <s> [--host] [--slurm] [--where] [--note]` | update a run and its `checked` time |
 | `set <id> key=value ...` | set top-level fields (`status`, `verdict`, `closed`, `headline`, `code`, ...) |
@@ -126,6 +128,7 @@ Every command accepts `--root <dir>` after the command name, e.g.
 | `check` | validate all files; warns about stale runs and leftover body placeholders |
 | `index [--recurse]` | write `INDEX.md` (active experiments, table, graph) |
 | `graph [--recurse]` | print a Mermaid graph of `informed_by` links |
+| `scan [--max-commits N] [--max-file N]` | print a digest of commits, tracked `.md` files and, through `glab`, GitLab issues and wiki pages |
 
 `--recurse` also reads `docs/experiments/` in the repo's git submodules.
 
@@ -135,6 +138,18 @@ Refresh SLURM jobs:
 python3 exp.py jobs   # snellius 27707662,27707663
 ssh snellius sacct -X -n -P -o JobID,State -j 27707662,27707663 | python3 exp.py sacct --host snellius
 ```
+
+## Backfilling
+
+In a repo that already has experimental history, ask your agent to backfill
+(or type `/labbook-backfill`). It runs `exp.py scan`, proposes a numbered list
+of candidate experiments, and asks you to keep, merge or drop each. For the
+kept ones it fills what the sources say and asks you for the rest. Entries are
+flagged `backfilled` and list their `sources` (`commit:<sha>`, `file:<path>`,
+`issue:<n>`, `wiki:<slug>`); `exp.py check` warns until title, status,
+verdict, headline, hypothesis and `code` (`<repo>@<commit>`) are set. GitLab
+issues and wiki need `glab` installed and authenticated; otherwise they are
+skipped.
 
 ## Editing files directly
 
