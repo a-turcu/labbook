@@ -13,6 +13,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote, unquote, urlparse
 
 STATUSES = ("planned", "running", "done", "abandoned")
 OPEN = ("planned", "running")
@@ -1058,85 +1059,282 @@ def _scan_path_ok(path):
     return not (path.startswith("docs/experiments/")
                 or any(d.startswith(".") or d == "node_modules" for d in dirs))
 
+def _outline(text):
+    out, fenced = [], False
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,6}\s", line):
+            out.append(f"{n}: {line.strip()}")
+    return "\n".join(out)
+
 def scan_files(project, limit):
     names = sorted(n for n in _git(project, "ls-files", "-z", "*.md").split("\0")
                    if n and _scan_path_ok(n))
     items = []
     for name in names:
         try:
-            text = (Path(project) / name).read_text(encoding="utf-8", errors="replace")
+            text = (Path(project) / name).read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             continue
-        items.append((f"file:{name}", f"{len(text)} chars", _clip(text, limit)))
+        shown = text
+        if len(text) > limit:
+            shown = (f"{text[:limit]}\n[clipped {limit} of {len(text)} chars; outline below]\n"
+                     f"{_outline(text)}")
+        items.append((f"file:{name}", f"{len(text)} chars", shown))
     return items
 
 GLAB_PAGE = 100
 GLAB_PAGES = 5
+SCAN_NOTE_ISSUES = 30
+GLAB_INSTALL = "https://gitlab.com/gitlab-org/cli"
 
-def glab_api(project, path):
-    """Return the parsed JSON of `glab api <path>` run inside project.
 
-    glab resolves `:fullpath` and the host from the repo's git remote.
-    """
+class GlabError(LabbookError):
+    """kind: missing (glab not installed), auth, notfound or other."""
+
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+
+def glab_api(project, path, host=None):
+    """Return the parsed JSON of `glab api [--hostname host] <path>` run inside project."""
+    cmd = ["glab", "api"] + (["--hostname", host] if host else []) + [path]
     try:
-        r = subprocess.run(["glab", "api", path], cwd=project, capture_output=True,
-                           text=True, timeout=60)
+        r = subprocess.run(cmd, cwd=project, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
-        raise LabbookError("glab is not installed") from None
+        raise GlabError("missing", "glab is not installed") from None
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise LabbookError(f"glab failed: {e}") from None
+        raise GlabError("other", f"glab failed: {e}") from None
     if r.returncode:
+        text = f"{r.stderr}\n{r.stdout}"
         lines = (r.stderr or r.stdout).strip().splitlines()
-        raise LabbookError("glab api failed: " + (lines[0] if lines else f"exit {r.returncode}"))
+        kind = ("notfound" if "404" in text else "auth" if re.search(
+            r"401|no token|not logged|log in|authenticat", text, re.I) else "other")
+        raise GlabError(kind, "glab api failed: " + (lines[0] if lines else f"exit {r.returncode}"))
     try:
         return json.loads(r.stdout)
     except ValueError:
-        raise LabbookError("glab api returned invalid JSON") from None
+        raise GlabError("other", "glab api returned invalid JSON") from None
 
-def scan_issues(project, limit):
+def parse_remote(url):
+    """Return (host, project path) from an ssh or https git remote URL."""
+    url = url.strip()
+    if "://" in url:
+        u = urlparse(url)
+        host = u.hostname and (f"{u.hostname}:{u.port}" if u.port and u.scheme.startswith("http")
+                               else u.hostname)
+        path = u.path
+    else:
+        m = re.fullmatch(r"(?:[^@/]+@)?([^:/]+):(.+)", url)
+        host, path = (m.group(1), m.group(2)) if m else (None, "")
+    path = re.sub(r"\.git$", "", path.strip("/"))
+    if not host or "/" not in path:
+        raise LabbookError(f"cannot read a GitLab host and project from remote {url!r}")
+    return host, path
+
+def parse_gitlab_url(url):
+    """Return (host, project path, kind, detail) for an issue, work item, wiki or project URL."""
+    u = urlparse(url.strip())
+    if u.scheme not in ("http", "https") or not u.netloc:
+        raise LabbookError(f"--from needs an http(s) URL, got {url!r}")
+    project, _, rest = u.path.strip("/").partition("/-/")
+    parts = rest.split("/", 1)
+    if parts[0] in ("issues", "work_items") and len(parts) > 1 and parts[1].isdigit():
+        return u.netloc, project, "issue", parts[1]
+    if parts[0] == "wikis" and len(parts) > 1 and parts[1]:
+        return u.netloc, project, "wiki", unquote(parts[1])
+    return u.netloc, project, "project", ""
+
+def _enc(path):
+    return quote(path, safe="")
+
+def glab_project(project, host, path):
+    """Return the project path the API accepts; a leading path prefix such as
+    /gitlab (from a URL or an https remote) is dropped when the API says 404."""
+    candidates = [path] + ([path.split("/", 1)[1]] if path.count("/") >= 2 else [])
+    for cand in candidates:
+        try:
+            glab_api(project, f"projects/{_enc(cand)}", host)
+            return cand
+        except GlabError as e:
+            if e.kind != "notfound":
+                raise
+    raise GlabError("notfound", f"project {path} not found on {host}")
+
+def _issue_item(project, host, proj, issue, limit, prefix, notes):
+    labels = ", ".join(issue.get("labels") or []) or "-"
+    meta = (f"{issue['state']} | created {issue['created_at'][:10]} | "
+            f"closed {(issue.get('closed_at') or '-')[:10]} | labels: {labels} | {issue['title']}")
+    text = _clip(issue.get("description") or "", limit)
+    comments = 0
+    if notes:
+        data = glab_api(project, f"projects/{_enc(proj)}/issues/{issue['iid']}/notes"
+                                 f"?sort=asc&per_page={GLAB_PAGE}", host)
+        if not isinstance(data, list):
+            raise GlabError("other", "glab api returned unexpected data")
+        user = [n for n in data if not n.get("system")]
+        comments = len(user)
+        lines = [f"comment {n} ({c.get('created_at', '')[:10]}, "
+                 f"{(c.get('author') or {}).get('username', '?')}): "
+                 f"{_clip(c.get('body') or '', SCAN_BODY)}" for n, c in enumerate(user, 1)]
+        if lines:
+            text += "\n" + _clip("\n".join(lines), limit)
+    return (f"issue:{prefix}{issue['iid']}", meta, text.strip()), comments
+
+def scan_issues(project, host, proj, limit, prefix=""):
+    """Return (items, number of issues whose comments were fetched)."""
     issues = []
     for page in range(1, GLAB_PAGES + 1):
-        data = glab_api(project, "projects/:fullpath/issues?state=all&order_by=created_at"
-                                 f"&sort=asc&per_page={GLAB_PAGE}&page={page}")
+        data = glab_api(project, f"projects/{_enc(proj)}/issues?state=all&order_by=created_at"
+                                 f"&sort=asc&per_page={GLAB_PAGE}&page={page}", host)
         if not isinstance(data, list):
-            raise LabbookError("glab api returned unexpected data")
+            raise GlabError("other", "glab api returned unexpected data")
         issues += data
         if len(data) < GLAB_PAGE:
             break
-    items = []
+    items, fetched = [], 0
     for i in issues:
-        labels = ", ".join(i.get("labels") or []) or "-"
-        meta = (f"{i['state']} | created {i['created_at'][:10]} | "
-                f"closed {(i.get('closed_at') or '-')[:10]} | labels: {labels} | {i['title']}")
-        items.append((f"issue:{i['iid']}", meta, _clip(i.get("description") or "", limit)))
-    return items
+        wants = i.get("user_notes_count", 1) > 0 and fetched < SCAN_NOTE_ISSUES
+        item, n = _issue_item(project, host, proj, i, limit, prefix, wants)
+        fetched += wants
+        items.append(item)
+    return items, fetched
 
-def scan_wiki(project, limit):
-    pages = glab_api(project, "projects/:fullpath/wikis?with_content=1")
+def scan_wiki(project, host, proj, limit, prefix=""):
+    pages = glab_api(project, f"projects/{_enc(proj)}/wikis?with_content=1", host)
     if not isinstance(pages, list):
-        raise LabbookError("glab api returned unexpected data")
-    return [(f"wiki:{p['slug']}", p["title"], _clip(p.get("content") or "", limit))
+        raise GlabError("other", "glab api returned unexpected data")
+    return [(f"wiki:{prefix}{p['slug']}", p["title"], _clip(p.get("content") or "", limit))
             for p in pages]
+
+def _unavailable(e, host, what):
+    if not isinstance(e, GlabError):
+        return str(e)
+    login = f"glab auth login --hostname {host}"
+    return {"missing": f"glab is not installed. Install it from {GLAB_INSTALL}, then run: {login}",
+            "auth": f"not logged in to {host}. Run: {login}",
+            "notfound": f"{what} not found on {host}, or your account cannot see it. "
+                        "Check the URL, or pass --gitlab-host HOST"}.get(
+        e.kind, f"{e}. Check: glab auth status --hostname {host}")
+
+def _keep(items):
+    kept = [i for i in items if SOURCE_RE.fullmatch(i[0])]
+    return kept, len(items) - len(kept)
+
+def _skipped(n):
+    return f", {n} skipped (name has characters labbook cannot record; rename it)" if n else ""
+
+def _scan_gitlab(project, args, status, blocks):
+    try:
+        remote = _git(project, "remote", "get-url", "origin")
+    except LabbookError:
+        msg = ("this repo has no 'origin' remote. Run: git remote add origin <url>, "
+               "or pass --from <issue or wiki URL>")
+        status += [f"GitLab issues: unavailable - {msg}", f"GitLab wiki: unavailable - {msg}"]
+        return None
+    try:
+        host, path = parse_remote(remote)
+    except LabbookError as e:
+        status += [f"GitLab issues: unavailable - {e}", f"GitLab wiki: unavailable - {e}"]
+        return None
+    host = args.gitlab_host or host
+    try:
+        proj = glab_project(project, host, path)
+    except LabbookError as e:
+        msg = _unavailable(e, host, f"project {path}")
+        status += [f"GitLab issues: unavailable - {msg}", f"GitLab wiki: unavailable - {msg}"]
+        return None
+    where = f"on {host} (project {proj}"
+    try:
+        items, fetched = scan_issues(project, host, proj, args.max_file)
+        kept, skipped = _keep(items)
+        status.append(f"GitLab issues: {len(kept)} found {where}"
+                      + (f", {fetched} with comments read" if fetched else "") + ")"
+                      + _skipped(skipped))
+        blocks.append(("issues", kept))
+    except LabbookError as e:
+        status.append(f"GitLab issues: unavailable - {_unavailable(e, host, 'issues')}")
+    try:
+        kept, skipped = _keep(scan_wiki(project, host, proj, args.max_file))
+        status.append(f"GitLab wiki: {len(kept)} pages found {where})" + _skipped(skipped))
+        blocks.append(("wiki", kept))
+    except LabbookError as e:
+        if isinstance(e, GlabError) and e.kind == "notfound":
+            status.append(f"GitLab wiki: 0 pages found {where}; wiki not enabled)")
+        else:
+            status.append(f"GitLab wiki: unavailable - {_unavailable(e, host, 'wiki')}")
+    return host, proj
+
+def _scan_external(project, args, home, status, blocks):
+    items = []
+    for url in args.from_url:
+        host, path, kind, detail = parse_gitlab_url(url)
+        label = f"External {url}"
+        try:
+            proj = glab_project(project, host, path)
+            prefix = "" if home == (host, proj) else f"{proj}!"
+            if kind == "issue":
+                issue = glab_api(project, f"projects/{_enc(proj)}/issues/{detail}", host)
+                item, n = _issue_item(project, host, proj, issue, args.max_file, prefix, True)
+                items.append(item)
+                status.append(f"{label}: read issue {proj}#{detail} ({n} comments)")
+            elif kind == "wiki":
+                page = glab_api(project, f"projects/{_enc(proj)}/wikis/{_enc(detail)}", host)
+                items.append((f"wiki:{prefix}{page['slug']}", page["title"],
+                              _clip(page.get("content") or "", args.max_file)))
+                status.append(f"{label}: read wiki page {page['slug']} of {proj}")
+            else:
+                found, _ = scan_issues(project, host, proj, args.max_file, prefix)
+                pages = scan_wiki(project, host, proj, args.max_file, prefix)
+                items += found + pages
+                status.append(f"{label}: read {len(found)} issues and {len(pages)} wiki pages "
+                              f"of {proj}")
+        except LabbookError as e:
+            status.append(f"{label}: unavailable - {_unavailable(e, host, 'it')}")
+    if items:
+        blocks.append(("external", _keep(items)[0]))
+
+def _render(blocks):
+    out = []
+    for name, items in blocks:
+        out.append(f"## {name} ({len(items)})")
+        for ref, meta, text in items:
+            out.append(f"=== {ref} ===\n{meta}" + (f"\n{text}" if text else ""))
+        out.append("")
+    return "\n".join(out)
 
 def cmd_scan(args, root, now):
     project = project_dir(root)
-    sections = [("commits", lambda: scan_commits(project, args.max_commits)),
-                ("files", lambda: scan_files(project, args.max_file)),
-                ("issues", lambda: scan_issues(project, args.max_file)),
-                ("wiki", lambda: scan_wiki(project, args.max_file))]
-    for name, fetch in sections:
-        try:
-            items = fetch()
-        except LabbookError as e:
-            print(f"## {name}: skipped ({e})\n")
-            continue
-        kept = [item for item in items if SOURCE_RE.fullmatch(item[0])]
-        note = (f" - {len(items) - len(kept)} skipped: ref has characters labbook cannot record"
-                if len(kept) < len(items) else "")
-        print(f"## {name} ({len(kept)}){note}")
-        for ref, meta, text in kept:
-            print(f"=== {ref} ===\n{meta}" + (f"\n{text}" if text else ""))
-        print()
+    status, blocks = [], []
+    try:
+        items = scan_commits(project, args.max_commits)
+        status.append(f"Git commits: {len(items)} found")
+        blocks.append(("commits", items))
+    except LabbookError:
+        status.append("Git commits: unavailable - this repo has no commits yet. "
+                      "Commit your work, then run scan again")
+    try:
+        items = scan_files(project, args.max_file)
+        kept, skipped = _keep(items)
+        clipped = sum("outline below" in i[2] for i in kept)
+        status.append(f"Markdown files: {len(kept)} found"
+                      + (f", {clipped} clipped to --max-file with a heading outline" if clipped else "")
+                      + _skipped(skipped))
+        blocks.append(("files", kept))
+    except LabbookError as e:
+        status.append(f"Markdown files: unavailable - {e}")
+    home = _scan_gitlab(project, args, status, blocks)
+    _scan_external(project, args, home, status, blocks)
+    print("Sources status\n" + "\n".join(f"- {s}" for s in status) + "\n")
+    digest = _render(blocks)
+    if args.out:
+        Path(args.out).write_text(digest, encoding="utf-8")
+        print(f"digest written to {args.out}")
+    else:
+        print(digest)
+
 
 
 # ------------------------------------------------------------------------- cli
@@ -1236,6 +1434,11 @@ def build_parser():
     p.add_argument("--max-commits", type=int, default=SCAN_MAX_COMMITS)
     p.add_argument("--max-file", type=int, default=SCAN_MAX_TEXT,
                    help="characters kept per file, issue or wiki page")
+    p.add_argument("--gitlab-host", metavar="HOST",
+                   help="GitLab host (default: taken from the origin remote)")
+    p.add_argument("--from", dest="from_url", action="append", default=[], metavar="URL",
+                   help="extra issue, work item, wiki page or project URL, on any project; repeatable")
+    p.add_argument("--out", metavar="FILE", help="write the digest to FILE; print only the status")
     p.set_defaults(func=cmd_scan)
 
     for name, func, help_ in (("index", cmd_index, "write INDEX.md"),

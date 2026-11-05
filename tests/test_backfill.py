@@ -212,16 +212,20 @@ class ViewsTest(BackfillCase):
         self.assertEqual(data[0]["sources"], ["commit:abc1234", "file:docs/bench.md"])
 
 
-class ScanTest(LabbookCase):
+class ScanBase(LabbookCase):
+    REMOTE = "git@gitlab.example.com:team/proj.git"
+
     def setUp(self):
         super().setUp()
         self.root.mkdir(parents=True)
         self.git("init", "-q")
+        self.git("remote", "add", "origin", self.REMOTE)
         (self.project / ".agents" / "skills" / "s").mkdir(parents=True)
         (self.project / ".agents" / "skills" / "s" / "SKILL.md").write_text("skill")
         (self.project / "README.md").write_text("# Proj\nBaseline benchmark.\n")
         self.commit("Add baseline benchmark")
-        (self.project / "docs" / "design.md").write_text("Batch size study.\n" + "x" * 5000)
+        (self.project / "docs" / "design.md").write_text(
+            "# Design\nBatch size study.\n" + "x" * 5000 + "\n## Results\n```\n# not a heading\n```\n")
         (self.project / "docs" / "my notes.md").write_text("spaces\n")
         self.commit("Try batch size 512", "1.2x faster than 256")
         (self.root / "x.md").write_text("exp")
@@ -237,10 +241,12 @@ class ScanTest(LabbookCase):
         self.git("commit", "-q", "-m", subject, *(["-m", body] if body else []))
 
     def scan(self, *args, glab=None):
-        glab = glab or mock.Mock(side_effect=exp.LabbookError("glab is not installed"))
+        glab = glab or mock.Mock(side_effect=exp.GlabError("missing", "glab is not installed"))
         with mock.patch.object(exp, "glab_api", glab):
             return self.cli("scan", *args)
 
+
+class ScanTest(ScanBase):
     def test_commits_newest_first_without_notebook_commits(self):
         code, out, _ = self.scan()
         self.assertEqual(code, 0)
@@ -250,66 +256,203 @@ class ScanTest(LabbookCase):
         self.assertNotIn("labbook: open", out)
         self.assertRegex(out, r"=== commit:[0-9a-f]+ ===")
 
+    def test_status_block_comes_first(self):
+        out = self.scan()[1]
+        self.assertTrue(out.startswith("Sources status\n- Git commits: 2 found\n"))
+        self.assertLess(out.index("Sources status"), out.index("## commits"))
+
     def test_max_commits(self):
         self.assertIn("## commits (1)", self.scan("--max-commits", "1")[1])
 
     def test_files_skip_notebook_dotdirs_and_unrecordable_paths(self):
         out = self.scan()[1]
-        self.assertIn("## files (2) - 1 skipped", out)
+        self.assertIn("## files (2)", out)
+        self.assertIn("Markdown files: 2 found, 1 clipped", out)
+        self.assertIn("1 skipped (name has characters labbook cannot record; rename it)", out)
         self.assertIn("=== file:README.md ===", out)
         self.assertIn("=== file:docs/design.md ===", out)
-        for hidden in ("docs/experiments", ".agents", "my notes"):
+        for hidden in ("docs/experiments", ".agents"):
             self.assertNotIn(hidden, out)
+        self.assertNotIn("=== file:docs/my notes.md", out)
 
-    def test_long_text_is_clipped(self):
-        self.assertIn("[truncated, ", self.scan("--max-file", "100")[1])
+    def test_clipped_file_gets_heading_outline(self):
+        out = self.scan()[1]
+        self.assertIn("[clipped 4000 of 5", out)
+        self.assertIn("chars; outline below]\n1: # Design\n", out)
+        self.assertIn(": ## Results", out)
+        self.assertNotIn(": # not a heading", out)
+        self.assertNotIn("outline below", self.scan("--max-file", "10000")[1].split("## files")[1])
 
-    def test_empty_repo_skips_commits(self):
+    def test_empty_repo_reports_no_commits(self):
         shutil.rmtree(self.project / ".git")
         self.git("init", "-q")
         out = self.scan()[1]
-        self.assertIn("## commits: skipped (", out)
+        self.assertIn("Git commits: unavailable - this repo has no commits yet.", out)
+        self.assertIn("GitLab issues: unavailable - this repo has no 'origin' remote.", out)
 
-    def test_gitlab_unavailable_is_reported_not_fatal(self):
-        code, out, _ = self.scan()
+    def test_not_logged_in_names_the_host_and_fix(self):
+        glab = mock.Mock(side_effect=exp.GlabError("auth", "401"))
+        code, out, _ = self.scan(glab=glab)
         self.assertEqual(code, 0)
-        self.assertIn("## issues: skipped (glab is not installed)", out)
-        self.assertIn("## wiki: skipped (glab is not installed)", out)
+        self.assertIn("- GitLab issues: unavailable - not logged in to gitlab.example.com. "
+                      "Run: glab auth login --hostname gitlab.example.com", out)
+        self.assertIn("- GitLab wiki: unavailable - not logged in to gitlab.example.com.", out)
+        for call in glab.call_args_list:
+            self.assertEqual(call.args[2], "gitlab.example.com")
 
-    def test_gitlab_items(self):
-        def fake(project, path):
-            if "issues" in path:
-                return [{"iid": 7, "title": "Try 512", "state": "closed", "labels": ["perf"],
-                         "created_at": "2026-03-01T10:00:00Z", "closed_at": "2026-03-05T10:00:00Z",
-                         "description": "Does 512 help?"}]
-            return [{"slug": "bench/results", "title": "Results", "content": "512 wins"}]
-        out = self.scan(glab=fake)[1]
-        self.assertIn("## issues (1)", out)
+    def test_glab_missing_says_how_to_install(self):
+        out = self.scan()[1]
+        self.assertIn("GitLab issues: unavailable - glab is not installed. Install it from", out)
+        self.assertNotIn("## issues", out)
+
+    def test_out_file_keeps_status_on_stdout(self):
+        target = self.tmp / "digest.md"
+        out = self.scan("--out", str(target))[1]
+        self.assertIn("Sources status", out)
+        self.assertIn(f"digest written to {target}", out)
+        self.assertNotIn("## commits", out)
+        self.assertIn("## commits (2)", target.read_text())
+
+    def test_gitlab_override_and_never_gitlab_com(self):
+        glab = mock.Mock(side_effect=exp.GlabError("auth", "401"))
+        self.scan("--gitlab-host", "git.example.org", glab=glab)
+        self.assertEqual({c.args[2] for c in glab.call_args_list}, {"git.example.org"})
+
+
+def fake_gitlab(issues=(), notes=None, wiki=(), projects=("team/proj",), calls=None):
+    notes = notes or {}
+
+    def fake(project, path, host=None):
+        if calls is not None:
+            calls.append((path, host))
+        base = path.split("?")[0]
+        for proj in projects:
+            enc = proj.replace("/", "%2F")
+            if base == f"projects/{enc}":
+                return {"path_with_namespace": proj}
+            if base == f"projects/{enc}/issues":
+                return list(issues)
+            if base.startswith(f"projects/{enc}/issues/"):
+                iid = base.split("/")[-1] if "notes" not in base else base.split("/")[-2]
+                if base.endswith("/notes"):
+                    return notes.get(int(iid), [])
+                return next(i for i in issues if i["iid"] == int(iid))
+            if base == f"projects/{enc}/wikis":
+                return list(wiki)
+            if base.startswith(f"projects/{enc}/wikis/"):
+                return next(w for w in wiki if w["slug"] == base.split("/", 3)[-1].replace("%2F", "/"))
+        raise exp.GlabError("notfound", "glab api failed: 404 Not Found")
+    return fake
+
+
+ISSUE = {"iid": 7, "title": "Try 512", "state": "closed", "labels": ["perf"],
+         "created_at": "2026-03-01T10:00:00Z", "closed_at": "2026-03-05T10:00:00Z",
+         "description": "Does 512 help?", "user_notes_count": 2}
+NOTES = [{"system": True, "body": "closed", "created_at": "2026-03-05T10:00:00Z"},
+         {"system": False, "body": "512 gave 1.2x", "created_at": "2026-03-04T10:00:00Z",
+          "author": {"username": "ana"}}]
+
+
+class ScanGitlabTest(ScanBase):
+    def test_issues_comments_and_wiki(self):
+        calls = []
+        wiki = [{"slug": "bench/results", "title": "Results", "content": "512 wins"}]
+        out = self.scan(glab=fake_gitlab([ISSUE], {7: NOTES}, wiki, calls=calls))[1]
+        self.assertIn("- GitLab issues: 1 found on gitlab.example.com (project team/proj, "
+                      "1 with comments read)", out)
+        self.assertIn("- GitLab wiki: 1 pages found on gitlab.example.com (project team/proj)", out)
         self.assertIn("=== issue:7 ===\nclosed | created 2026-03-01 | closed 2026-03-05 "
-                      "| labels: perf | Try 512\nDoes 512 help?", out)
+                      "| labels: perf | Try 512\nDoes 512 help?\n"
+                      "comment 1 (2026-03-04, ana): 512 gave 1.2x", out)
+        self.assertNotIn("comment 2", out)
         self.assertIn("=== wiki:bench/results ===\nResults\n512 wins", out)
+        self.assertIn(("projects/team%2Fproj/issues/7/notes?sort=asc&per_page=100", "gitlab.example.com"), calls)
+        self.assertNotIn(":fullpath", "".join(p for p, _ in calls))
 
+    def test_zero_issues_and_no_wiki(self):
+        out = self.scan(glab=fake_gitlab())[1]
+        self.assertIn("GitLab issues: 0 found on gitlab.example.com (project team/proj)", out)
 
-    def test_non_list_glab_output_is_skipped(self):
-        out = self.scan(glab=lambda project, path: {"message": "x"})[1]
-        self.assertIn("## issues: skipped (glab api returned unexpected data)", out)
-        self.assertIn("## wiki: skipped (glab api returned unexpected data)", out)
+    def test_only_cap_many_issues_get_notes(self):
+        issues = [dict(ISSUE, iid=n) for n in range(1, 36)]
+        calls = []
+        self.scan(glab=fake_gitlab(issues, calls=calls))
+        self.assertEqual(sum(p.endswith("/notes?sort=asc&per_page=100") for p, _ in calls), 30)
+
+    def test_https_remote_with_path_prefix_is_retried_without_it(self):
+        self.git("remote", "set-url", "origin", "https://gitlab.example.com/gitlab/team/proj.git")
+        out = self.scan(glab=fake_gitlab([ISSUE], {7: NOTES}))[1]
+        self.assertIn("GitLab issues: 1 found on gitlab.example.com (project team/proj", out)
+
+    def test_non_list_glab_output_is_reported(self):
+        def fake(project, path, host=None):
+            return {"path": "x"} if "/issues" in path or "/wikis" in path else {"id": 1}
+        out = self.scan(glab=fake)[1]
+        self.assertIn("GitLab issues: unavailable - glab api returned unexpected data", out)
+
+    def test_from_urls_use_their_own_host_and_project_ref(self):
+        calls = []
+        other = dict(ISSUE, iid=4, title="Open weights")
+        glab = fake_gitlab([other], {4: NOTES}, [{"slug": "home", "title": "H", "content": "hi"}],
+                           projects=("group/project/repo",), calls=calls)
+        base = "https://gitlab.example.com/gitlab/group/project/repo"
+        out = self.scan("--from", f"{base}/-/work_items/4", "--from", f"{base}/-/wikis/home", glab=glab)[1]
+        self.assertIn("=== issue:group/project/repo!4 ===", out)
+        self.assertIn("comment 1 (2026-03-04, ana): 512 gave 1.2x", out.split("## external")[1])
+        self.assertIn("=== wiki:group/project/repo!home ===", out)
+        self.assertIn(f"- External {base}/-/work_items/4: read issue", out)
+        self.assertIn("gitlab%2Fgroup", "".join(p for p, _ in calls))
+        self.assertTrue(all(h == "gitlab.example.com" for _, h in calls))
+
+    def test_from_same_project_keeps_plain_ref_and_bad_urls_are_reported(self):
+        glab = fake_gitlab([ISSUE], {7: NOTES})
+        out = self.scan("--from", "https://gitlab.example.com/team/proj/-/issues/7",
+                        "--from", "https://gitlab.example.com/nope/none/-/issues/1", glab=glab)[1]
+        self.assertIn("=== issue:7 ===", out.split("## external")[1])
+        self.assertIn("nope/none/-/issues/1: unavailable - it not found on gitlab.example.com", out)
+        self.assertEqual(self.scan("--from", "gitlab.example.com/x", glab=glab)[0], 1)
 
 
 class GlabApiTest(LabbookCase):
     def run_glab(self, **kw):
-        with mock.patch.object(exp.subprocess, "run", **kw):
-            return exp.glab_api(self.project, "projects/:fullpath/issues")
+        with mock.patch.object(exp.subprocess, "run", **kw) as run:
+            self.run = run
+            return exp.glab_api(self.project, "projects/x", "gitlab.example.com")
 
     def test_missing_binary(self):
         with self.assertRaisesRegex(exp.LabbookError, "glab is not installed"):
             self.run_glab(side_effect=FileNotFoundError)
 
-    def test_failure_reports_first_line(self):
+    def test_failure_reports_first_line_and_kind(self):
         done = subprocess.CompletedProcess([], 1, stdout="", stderr="401 Unauthorized\nmore")
-        with self.assertRaisesRegex(exp.LabbookError, "glab api failed: 401 Unauthorized"):
+        with self.assertRaisesRegex(exp.LabbookError, "glab api failed: 401 Unauthorized") as c:
             self.run_glab(return_value=done)
+        self.assertEqual(c.exception.kind, "auth")
+        done = subprocess.CompletedProcess([], 1, stdout='{"message":"404 Not found"}', stderr="")
+        with self.assertRaises(exp.GlabError) as c:
+            self.run_glab(return_value=done)
+        self.assertEqual(c.exception.kind, "notfound")
 
-    def test_returns_parsed_json(self):
+    def test_returns_parsed_json_and_passes_hostname(self):
         done = subprocess.CompletedProcess([], 0, stdout='[{"iid": 1}]', stderr="")
         self.assertEqual(self.run_glab(return_value=done), [{"iid": 1}])
+        self.assertEqual(self.run.call_args.args[0],
+                         ["glab", "api", "--hostname", "gitlab.example.com", "projects/x"])
+
+
+class RemoteParseTest(LabbookCase):
+    def test_remote_forms(self):
+        for url, want in [
+                ("git@gitlab.example.com:team/proj.git", ("gitlab.example.com", "team/proj")),
+                ("ssh://git@gitlab.example.com:2222/a/b/c.git", ("gitlab.example.com", "a/b/c")),
+                ("https://gitlab.example.com/gitlab/team/proj.git", ("gitlab.example.com", "gitlab/team/proj")),
+                ("https://gitlab.example.com:8443/g/p", ("gitlab.example.com:8443", "g/p"))]:
+            self.assertEqual(exp.parse_remote(url), want)
+        with self.assertRaises(exp.LabbookError):
+            exp.parse_remote("/local/path")
+
+    def test_gitlab_urls(self):
+        self.assertEqual(exp.parse_gitlab_url("https://h/gitlab/g/p/-/work_items/4?x=1#n"),
+                         ("h", "gitlab/g/p", "issue", "4"))
+        self.assertEqual(exp.parse_gitlab_url("https://h/g/p/-/wikis/a%2Fb"), ("h", "g/p", "wiki", "a/b"))
+        self.assertEqual(exp.parse_gitlab_url("https://h/g/p"), ("h", "g/p", "project", ""))
