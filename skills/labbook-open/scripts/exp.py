@@ -770,9 +770,9 @@ def validate(e, now):
     """Return (errors, warnings) for one experiment."""
     fm, errors, warnings = e.fm, [], []
     backfilled = e.backfilled
-    required = ["id", "title", "status", "created", "author"]
+    required = ["id", "title", "created", "author"]
     if not backfilled:
-        required.append("hypothesis")
+        required += ["status", "hypothesis"]
         if fm.get("status") == "done":
             required += ["verdict", "closed", "headline"]
     missing = [k for k in required if fm.get(k) is None]
@@ -971,7 +971,7 @@ def cmd_index(args, root, now):
         if e.ref in superseded and title:
             title = f"~~{title}~~"
         cells = [_cell(e.fm.get("created")), _cell(e.ref),
-                 _cell(e.status) + (" (backfilled)" if e.backfilled else ""),
+                 _cell(" ".join(x for x in (e.status, "(backfilled)" if e.backfilled else "") if x)),
                  _cell(e.fm.get("verdict")), title, _cell(e.fm.get("headline")),
                  _cell(", ".join(parents(e))), _cell(", ".join(children.get(e.ref, [])))]
         lines.append("| " + " | ".join(cells) + " |")
@@ -1057,6 +1057,8 @@ def scan_issues(project, limit):
     for page in range(1, GLAB_PAGES + 1):
         data = glab_api(project, "projects/:fullpath/issues?state=all&order_by=created_at"
                                  f"&sort=asc&per_page={GLAB_PAGE}&page={page}")
+        if not isinstance(data, list):
+            raise LabbookError("glab api returned unexpected data")
         issues += data
         if len(data) < GLAB_PAGE:
             break
@@ -1070,6 +1072,8 @@ def scan_issues(project, limit):
 
 def scan_wiki(project, limit):
     pages = glab_api(project, "projects/:fullpath/wikis?with_content=1")
+    if not isinstance(pages, list):
+        raise LabbookError("glab api returned unexpected data")
     return [(f"wiki:{p['slug']}", p["title"], _clip(p.get("content") or "", limit))
             for p in pages]
 

@@ -108,6 +108,16 @@ class CheckBackfilledTest(BackfillCase):
         self.assertEqual(code, 0)
         self.assertIn("backfilled, incomplete: missing headline, hypothesis", out)
 
+    def test_status_is_not_required(self):
+        self.new(status=None, verdict=None, headline=None, hypothesis=None,
+                 code=None, summary=None, source=["commit:abc1234"])
+        code, out, _ = self.cli("check")
+        self.assertEqual(code, 0)
+        self.assertIn("backfilled, incomplete: missing", out)
+        self.assertIn("status", out)
+        self.cli("index")
+        self.assertIn("| (backfilled) |", (self.root / "INDEX.md").read_text())
+
     def test_abandoned_needs_no_verdict(self):
         self.new(status="abandoned", verdict=None)
         self.assertNotIn("incomplete", self.cli("check")[1])
@@ -232,6 +242,12 @@ class ScanTest(LabbookCase):
         self.assertIn("=== issue:7 ===\nclosed | created 2026-03-01 | closed 2026-03-05 "
                       "| labels: perf | Try 512\nDoes 512 help?", out)
         self.assertIn("=== wiki:bench/results ===\nResults\n512 wins", out)
+
+
+    def test_non_list_glab_output_is_skipped(self):
+        out = self.scan(glab=lambda project, path: {"message": "x"})[1]
+        self.assertIn("## issues: skipped (glab api returned unexpected data)", out)
+        self.assertIn("## wiki: skipped (glab api returned unexpected data)", out)
 
 
 class GlabApiTest(LabbookCase):
