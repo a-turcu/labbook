@@ -102,6 +102,12 @@ runs:
 - **Results**: numbers and tables, with paths to raw outputs and logs.
 - **Conclusion**: what it means, and the verdict against the criteria.
 
+Backfilled experiments (see [Backfilling](#backfilling)) add `backfilled`
+(the date of the backfill) and `sources` (a list of `commit:`, `file:`,
+`issue:` and `wiki:` refs) to the front matter, and have one **Reconstructed
+from sources** section instead of the four above. Their hypothesis and
+criteria were not fixed up front.
+
 Links are forward only: `informed_by` names parents, and `led_to` is computed.
 References to another repo (a submodule or sibling checkout) use `<repo>:<id>`.
 The front matter is a strict YAML subset (scalars, flow lists, maps two levels
