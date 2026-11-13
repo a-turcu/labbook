@@ -37,7 +37,10 @@ teammates get them too). Non-interactive, e.g. for GitHub Copilot:
 npx skills add git@gitlab.example.com:your-user/labbook.git --skill '*' -a github-copilot -y
 ```
 
-Update later with `npx skills update`.
+Update later with `npx skills update` (add `-g` for a global install). It only
+refreshes skills you already have; when labbook gains a new skill, install it
+with `npx skills add <repo url> --skill <name>` (or `--skill '*'`), then run
+`exp.py init` in each project to refresh the `AGENTS.md` block and commit it.
 
 The five skills are meant to be installed together; each carries its own copy
 of `exp.py`.
