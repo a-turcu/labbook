@@ -197,3 +197,64 @@ class IndexTest(ViewCase):
         self.ok("index")
         text = (self.root / "INDEX.md").read_text()
         self.assertIn("## Active\n\n_None._\n", text)
+
+
+class StoryTest(ViewCase):
+    def setUp(self):
+        super().setUp()
+        path = self.root / f"{OLD}.md"
+        path.write_text(path.read_text().replace(
+            "## Why\n", "## Why\n\nOld why.\n\n## Conclusion\n\nNo gain at all.\n"))
+
+    def test_digest(self):
+        out = self.ok("story")
+        heads = [line for line in out.splitlines() if line.startswith("### ")]
+        self.assertEqual(heads, [f"### {OLD}: Old | try", f"### {MID}: Title {MID}",
+                                 f'### {NEW_}: Say "hi"'])
+        self.assertIn("status: done/refuted\ncreated: 2026-10-01, closed: 2026-11-03\n"
+                      "headline: no | gain\nhypothesis: H\n"
+                      f"led_to: {MID}\nconclusion:\nNo gain at all.\n", out)
+        self.assertIn(f"supersedes: {OLD}\n", out)
+        self.assertNotIn("Since last story", out)
+
+    def test_why_when_no_conclusion(self):
+        path = self.root / f"{MID}.md"
+        path.write_text(path.read_text() + "\nMid why.\n\n## Conclusion\n\n"
+                        + exp.PLACEHOLDERS["Conclusion"] + "\n")
+        out = self.ok("story")
+        self.assertIn("why:\nMid why.\n", out)
+
+    def test_long_text_clipped(self):
+        path = self.root / f"{OLD}.md"
+        path.write_text(path.read_text().replace("No gain at all.", "x" * 2000))
+        self.assertIn("x" * exp.STORY_MAX_TEXT + "\n[truncated, 2000 chars]\n", self.ok("story"))
+
+    def test_since_last_story(self):
+        (self.root / "STORY.md").write_text(
+            f"---\nupdated: 2026-11-03\ncovers: [{OLD}, {MID}, 2026-09-01-gone]\n"
+            f"open: [{OLD}, {MID}]\n---\n# S\n")
+        out = self.ok("story")
+        self.assertIn("## Since last story (updated 2026-11-03)\n"
+                      f"new: {NEW_}\nclosed: {OLD} (done/refuted)\n"
+                      "removed: 2026-09-01-gone\n", out)
+
+    def test_closed_before_story_not_reported(self):
+        (self.root / "STORY.md").write_text(
+            f"---\nupdated: 2026-11-03\ncovers: [{OLD}, {MID}, {NEW_}]\nopen: [{MID}]\n---\n")
+        self.assertIn("new: -\nclosed: -\nremoved: -\n", self.ok("story"))
+
+    def test_front_matter_lines(self):
+        out = self.ok("story")
+        self.assertIn(f"covers: [{OLD}, {MID}, {NEW_}]\nopen: [{MID}, {NEW_}]\n", out)
+
+    def test_story_file_is_not_an_experiment(self):
+        (self.root / "STORY.md").write_text("---\nupdated: 2026-11-03\ncovers: []\n---\n# S\n")
+        code, _, err = self.cli("check")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("STORY", self.ok("list") + err)
+
+    def test_bad_story_file(self):
+        (self.root / "STORY.md").write_text("no front matter\n")
+        code, _, err = self.cli("story")
+        self.assertEqual(code, 1)
+        self.assertIn("STORY.md", err)
