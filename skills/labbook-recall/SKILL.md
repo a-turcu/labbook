@@ -1,6 +1,6 @@
 ---
 name: labbook-recall
-description: Query experiments and record their runs in the lab notebook (docs/experiments/). Use when the user asks about past, latest or running experiments or jobs; when you have just submitted a long-running job (sbatch, nohup/tmux, remote host) for an open experiment; or when you have just seen a job change state.
+description: Query experiments and record their runs in the lab notebook (docs/experiments/). Use when the user asks about past, latest or running experiments or jobs; when you have just submitted a long-running job (sbatch, nohup/tmux, remote host) for an open experiment; or when you have just seen a job change state. For the story of the whole project (how it evolved, key discoveries, a summary to present), use labbook-story instead.
 ---
 
 `EXP` means `python3 <this skill's directory>/scripts/exp.py`, run from inside the project's git repo.

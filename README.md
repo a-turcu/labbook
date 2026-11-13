@@ -3,7 +3,7 @@
 A lab notebook for AI coding agents. Each experiment is one markdown file in
 `docs/experiments/` of your project's git repo, recording why it was run, the
 hypothesis and decision criteria fixed up front, the jobs that ran, and what
-they showed. Four skills let your agent keep it up to date:
+they showed. Five skills let your agent keep it up to date:
 
 | Skill | Use it to |
 |---|---|
@@ -11,6 +11,7 @@ they showed. Four skills let your agent keep it up to date:
 | `labbook-recall` | record submitted jobs and their status, refresh SLURM jobs, answer "what did we run?" |
 | `labbook-close` | write Setup, Results and Conclusion, and set the verdict |
 | `labbook-backfill` | reconstruct past experiments from commits, markdown files and GitLab issues and wiki |
+| `labbook-story` | write or refresh `STORY.md`: the project's goal, how it changed, and the key discoveries, for you and for newcomers |
 
 labbook only records. Designing, implementing and running experiments is left
 to your other skills.
@@ -38,7 +39,7 @@ npx skills add git@gitlab.example.com:your-user/labbook.git --skill '*' -a githu
 
 Update later with `npx skills update`.
 
-The four skills are meant to be installed together; each carries its own copy
+The five skills are meant to be installed together; each carries its own copy
 of `exp.py`.
 
 ## First use
@@ -139,6 +140,7 @@ Every command accepts `--root <dir>` after the command name, e.g.
 | `check` | validate all files; warns about stale runs and leftover body placeholders |
 | `index [--recurse]` | write `INDEX.md` (active experiments, table, graph) |
 | `graph [--recurse]` | print a Mermaid graph of `informed_by` links |
+| `story [--recurse]` | print every experiment oldest first (verdict, headline, decision, hypothesis, links, Conclusion or else Why), with the `covers` and `open` lines for `STORY.md`; when `STORY.md` exists, first print what is new, closed or removed since it was written |
 | `scan [--max-commits N] [--max-file N] [--gitlab-host H] [--from URL ...] [--out FILE]` | print a "Sources status" block, then a digest of commits, tracked `.md` files (long ones get a heading outline) and, through `glab`, GitLab issues (with comments) and wiki pages. The host comes from the `origin` remote (or `--gitlab-host`); `--from` adds an issue, work item, wiki or project URL on any project; `--out` writes the digest to a file and prints only the status |
 
 `--recurse` also reads `docs/experiments/` in the repo's git submodules.
@@ -169,6 +171,17 @@ agent asks for other issue or wiki URLs (any project) and passes them with
 `--from`. Enrich an existing entry with `exp.py source add` and
 `exp.py section set`.
 
+## The story
+
+Ask your agent for the story of the project (or type `/labbook-story`) to get
+`docs/experiments/STORY.md`: what the project set out to do, the chapters it
+went through and the experiments that turned it, the key discoveries, the dead
+ends and where things stand. It is written for you and for people new to the
+repo, and committed. Its front matter records `updated` (a date), `covers` (the experiment ids it
+accounts for) and `open` (those still planned or running then); a rerun keeps the existing text, including
+your edits, revises it for what is new or closed since, and tells you what
+changed.
+
 ## Editing files directly
 
 Fixing a typo, adding an `informed_by` link, setting `supersedes` or reopening
@@ -181,7 +194,8 @@ exists (or add a dated note to Why), record runs with `exp.py run`, and run
 
 - Ids are `YYYY-MM-DD-<slug>`, so people opening experiments in parallel do
   not collide; `new` adds `-2`, `-3` on a clash and `check` catches duplicates.
-- `INDEX.md` is generated locally and gitignored; nothing shared is rewritten.
+- `INDEX.md` is generated locally and gitignored. `STORY.md` is committed;
+  regenerate it on one branch at a time to avoid merge conflicts.
 - The overlap check only sees merged experiments, so merge a newly opened file
   early.
 
