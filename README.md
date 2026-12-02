@@ -16,30 +16,50 @@ they showed. Five skills let your agent keep it up to date:
 labbook only records. Designing, implementing and running experiments is left
 to your other skills.
 
+labbook works with any coding agent that supports
+[Agent Skills](https://agentskills.io): Claude Code, Codex, GitHub Copilot,
+Cursor, Gemini CLI, OpenCode, Windsurf, Cline, Roo Code, Goose, Kiro and
+[many more](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
+
 ## Requirements
 
 - Python 3.10+ (standard library only)
-- Node.js >= 22.20, for `npx skills`
+- git
+- Node.js >= 22.20, for `npx skills` (optional; see [INSTALL.md](INSTALL.md)
+  for installing without it)
 
-## Install
+## Install with an AI agent
+
+Paste this into your coding agent:
+
+```text
+Install the labbook skills from https://github.com/a-turcu/labbook by following its INSTALL.md.
+```
+
+It asks whether to install globally or for the current project and for which
+agents, installs, checks the install and sets up the project.
+
+## Install by hand
 
 ```bash
-npx skills add git@gitlab.example.com:your-user/labbook.git
-# or over HTTPS
-npx skills add https://gitlab.example.com/gitlab/your-user/labbook.git
+npx skills add a-turcu/labbook
 ```
 
 Run it from your project root. It asks which agents to install for; skills land
-in `.agents/skills/` (commit them, together with `skills-lock.json`, so
-teammates get them too). Non-interactive, e.g. for GitHub Copilot:
+in `.agents/skills/` or the agent's own directory (commit them, together with
+`skills-lock.json`, so teammates get them too). Add `-g` to install for all
+your projects instead. Non-interactive, e.g. for GitHub Copilot:
 
 ```bash
-npx skills add git@gitlab.example.com:your-user/labbook.git --skill '*' -a github-copilot -y
+npx skills add a-turcu/labbook --skill '*' -a github-copilot -y
 ```
+
+Without Node, copy the `skills/labbook-*` folders into your agent's skills
+directory; [INSTALL.md](INSTALL.md) lists the directories per agent.
 
 Update later with `npx skills update` (add `-g` for a global install). It only
 refreshes skills you already have; when labbook gains a new skill, install it
-with `npx skills add <repo url> --skill <name>` (or `--skill '*'`), then run
+with `npx skills add a-turcu/labbook --skill <name>` (or `--skill '*'`), then run
 `exp.py init` in each project to refresh the `AGENTS.md` block and commit it.
 
 The five skills are meant to be installed together; each carries its own copy
@@ -50,7 +70,12 @@ of `exp.py`.
 In your project, ask your agent to open an experiment ("let's try raising
 max-num-seqs to 512"), or type `/labbook-open`. On first use it asks to run
 `exp.py init`, which creates `docs/experiments/` and adds a labbook block to
-`AGENTS.md` telling agents when to use each skill.
+`AGENTS.md` telling agents when to use each skill. Claude Code and Gemini CLI
+read `CLAUDE.md` and `GEMINI.md` instead, so `init` also adds an `@AGENTS.md`
+import to those files when they exist (create one containing just
+`@AGENTS.md` if you use either agent and have none). How you invoke a skill
+by name (`/labbook-open`, `$labbook-open`, ...) depends on the agent; asking
+in plain words works everywhere.
 
 ## Workflow
 
@@ -129,7 +154,7 @@ Every command accepts `--root <dir>` after the command name, e.g.
 
 | Command | What it does |
 |---|---|
-| `init` | create `docs/experiments/` and install or refresh the `AGENTS.md` block |
+| `init` | create `docs/experiments/`, install or refresh the `AGENTS.md` block, and add an `@AGENTS.md` import to an existing `CLAUDE.md` or `GEMINI.md` |
 | `new <slug> --title --hypothesis --confirm --refute [--decision] [--author] [--informed-by ID ...]` | open an experiment (`status: planned`) and print its path |
 | `new <slug> --backfilled --title --source REF ... [--date] [--status] [--verdict] [--headline] [--hypothesis] [--code REPO@COMMIT] [--why T] [--setup T] [--results T] [--conclusion T]` | record an experiment reconstructed from history (flagged `backfilled`; prints `created <path> (backfilled, N sources)`; `check` warns until the essentials and sections are set) |
 | `source add <id> <ref> ...` | add refs to a backfilled experiment's `sources` (validated, no duplicates) |
