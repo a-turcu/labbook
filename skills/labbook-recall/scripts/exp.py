@@ -552,6 +552,9 @@ def _agents_text(text):
         return text.rstrip("\n") + "\n\n" + AGENTS_BLOCK, "appended labbook block to"
     return AGENTS_BLOCK, "created"
 
+# Agents that read their own file instead of AGENTS.md but support @imports.
+AGENTS_IMPORTERS = ("CLAUDE.md", "GEMINI.md")
+
 def cmd_init(args, root, now):
     agents = project_dir(root) / "AGENTS.md"
     agents_text, action = _agents_text(agents.read_text(encoding="utf-8") if agents.exists() else "")
@@ -571,6 +574,15 @@ def cmd_init(args, root, now):
             print(f"added INDEX.md to {ignore}")
     agents.write_text(agents_text, encoding="utf-8")
     print(f"{action} {agents}")
+    for name in AGENTS_IMPORTERS:
+        path = project_dir(root) / name
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "@AGENTS.md" in [line.strip() for line in text.splitlines()]:
+            continue
+        path.write_text(text.rstrip("\n") + "\n\n@AGENTS.md\n", encoding="utf-8")
+        print(f"added @AGENTS.md import to {path}")
 
 BACKFILL_ONLY = ("status", "verdict", "headline", "code", "date", "source",
                  "why", "setup", "results", "conclusion")

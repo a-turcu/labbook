@@ -34,6 +34,21 @@ class InitTest(LabbookCase):
         self.assertNotIn("old stuff", text)
         self.assertIn("labbook-open", text)
 
+    def test_imports_agents_into_claude_and_gemini(self):
+        (self.project / "CLAUDE.md").write_text("# Claude\n")
+        (self.project / "GEMINI.md").write_text("# Gemini")
+        _, out, _ = self.cli("init")
+        self.assertEqual((self.project / "CLAUDE.md").read_text(), "# Claude\n\n@AGENTS.md\n")
+        self.assertEqual((self.project / "GEMINI.md").read_text(), "# Gemini\n\n@AGENTS.md\n")
+        self.assertIn("CLAUDE.md", out)
+        self.cli("init")
+        self.assertEqual((self.project / "CLAUDE.md").read_text().count("@AGENTS.md"), 1)
+
+    def test_does_not_create_claude_or_gemini(self):
+        self.cli("init")
+        self.assertFalse((self.project / "CLAUDE.md").exists())
+        self.assertFalse((self.project / "GEMINI.md").exists())
+
     def test_appends_to_existing(self):
         (self.project / "AGENTS.md").write_text("# Rules\nkeep me\n")
         self.cli("init")
