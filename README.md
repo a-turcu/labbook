@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" alt="labbook logo" width="120"></p>
+
 # labbook
 
 A lab notebook for AI coding agents. Each experiment is one markdown file in
